@@ -6,10 +6,11 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.60.0] - 2026-12-02
 
 ### Dependencies
 - **Breaking: the `Microsoft.Extensions.*` 11 line.** Re-pinned `Microsoft.Data.Sqlite` 10.0.14 -> 11.0.0, `Microsoft.Extensions.Hosting.Abstractions` 10.0.14 -> 11.0.0, `Microsoft.Extensions.Options` 10.0.14 -> 11.0.0. The packages keep their `net10.0` target; on a .NET 10 runtime an app now loads the 11.0 builds of `System.Text.Json`, `System.Diagnostics.DiagnosticSource` and the other packages these depend on, app-local over the runtime's own. Migration: a consumer that pins any of these at 10.x directly gets NU1605 on restore - move those pins to 11.0.0 in the same change.
+- Re-pinned sibling package(s) `FileFlux` 0.71.0 -> 0.72.0, `FluxGuard.Remote` 0.27.0 -> 0.28.0, `FluxIndex.Core` 0.108.0 -> 0.109.0, `FluxIndex.Storage.SQLite` 0.108.0 -> 0.109.0.
 
 ## [0.59.2] - 2026-11-27
 
