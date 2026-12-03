@@ -69,6 +69,26 @@ public sealed class VaultPipelineKeywordRepairTests : IDisposable
     }
 
     [Fact]
+    public async Task WhenTheKeywordIndexDoesNotKeepARowItWasGiven_TheEntryIsAFailureNamingTheChunk_NotRepaired()
+    {
+        var entries = new[] { Entry("a.md"), Entry("short.md") };
+        foreach (var entry in entries)
+            Stored(entry, chunkCount: 3);
+        // After the rewrite the keyword index still answers without the last chunk of the second entry.
+        var shortIds = new List<string> { $"{entries[1].FilepathHash}_0", $"{entries[1].FilepathHash}_1" };
+        _keyword.GetChunkIdsByDocumentIdAsync(entries[1].FilepathHash, Arg.Any<CancellationToken>()).Returns(shortIds);
+
+        var act = () => Pipeline().RepairKeywordIndexAsync(entries, KeywordIndexRepairScope.All, Ct);
+
+        var thrown = (await act.Should().ThrowAsync<KeywordIndexRepairException>()).Which;
+        var failure = thrown.Failures.Should().ContainSingle().Which;
+        failure.SourcePath.Should().Be(entries[1].SourcePath);
+        failure.Error.Should().BeOfType<KeywordLegShortfallException>()
+            .Which.MissingChunkIds.Should().Equal($"{entries[1].FilepathHash}_2");
+        thrown.Result.Should().Be(new KeywordIndexRepairResult(EntriesChecked: 2, EntriesRepaired: 1, KeywordRowsWritten: 3, KeywordRowsRemoved: 0));
+    }
+
+    [Fact]
     public async Task Cancellation_StopsTheRepair_InsteadOfBeingCountedAsAFailure()
     {
         var entries = new[] { Entry("a.md"), Entry("b.md") };

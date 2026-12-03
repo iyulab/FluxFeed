@@ -6,6 +6,11 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [Unreleased]
+
+### Fixed
+- **Breaking by observation: a keyword-index repair that returns leaves every entry it checked agreeing on both legs.** `RepairKeywordIndexAsync` reads the keyword leg back after rewriting an entry. An entry whose keyword leg still lacks rows is now a failure in `KeywordIndexRepairException.Failures`, not an entry counted as repaired. Its `Error` is the new `KeywordLegShortfallException`, whose `MissingChunkIds` lists the chunks. Before, such an entry was counted as repaired on every run and the next `AuditIndexAsync` reported it again. One known cause is a chunk with no keyword terms (a block of single letters or symbols): the relational keyword index of FluxIndex 0.109.0 does not store a row for it. **Migration**: catch `KeywordIndexRepairException` around a repair. For a `KeywordLegShortfallException` failure, retrying does not help; with a keyword index that keeps every row it is given, memorizing the entry again or removing the listed vector rows clears it.
+
 ## [0.60.0] - 2026-12-02
 
 ### Dependencies

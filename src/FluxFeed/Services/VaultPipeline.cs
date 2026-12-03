@@ -2330,6 +2330,15 @@ public sealed partial class VaultPipeline : IVaultPipeline
             await _keywordSearchService!.DeleteChunksAsync(stale, ct);
         }
 
+        // The post-condition the audit checks, read back rather than assumed: an index that dropped a row it was given
+        // would otherwise count the entry as repaired here and report it as mismatched on every later audit.
+        var held = (await _keywordSearchService!.GetChunkIdsByDocumentIdAsync(entry.FilepathHash, ct)).ToHashSet(StringComparer.Ordinal);
+        var missing = vectorIds.Where(id => !held.Contains(id)).ToList();
+        if (missing.Count > 0)
+        {
+            throw new KeywordLegShortfallException(entry.FilepathHash, missing);
+        }
+
         LogRepairedKeywordLeg(_logger, entry.FilepathHash, chunks.Count, stale.Count);
         return (chunks.Count, stale.Count);
     }

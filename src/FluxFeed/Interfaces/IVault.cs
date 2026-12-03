@@ -269,7 +269,10 @@ public interface IVault
     /// Rebuilds the keyword-index rows of every searchable entry whose keyword leg disagrees with its vector
     /// leg (<see cref="VaultIndexAudit.MismatchedEntryCount"/>), from the rows the vector store already holds.
     /// Nothing is re-embedded. Use it once after upgrading a vault whose documents are not all re-indexed;
-    /// pause the queue while it runs.
+    /// pause the queue while it runs. A call that returns leaves every entry it checked agreeing on both legs:
+    /// an entry whose keyword leg still lacks rows after the rewrite is a failure whose
+    /// <see cref="Domain.Exceptions.KeywordIndexRepairFailure.Error"/> is a
+    /// <see cref="Domain.Exceptions.KeywordLegShortfallException"/> naming the missing chunk ids.
     /// </summary>
     /// <exception cref="InvalidOperationException">No keyword index or no vector store is registered.</exception>
     /// <exception cref="Domain.Exceptions.KeywordIndexRepairException">Some entries failed; the others were rewritten and the exception names the failed ones.</exception>
