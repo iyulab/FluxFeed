@@ -238,6 +238,51 @@ public sealed class ReadmeDefaultStackChunkIdentityTests : IDisposable
     }
 
     [Fact]
+    public async Task AMemorizeResumedFromItsCheckpoint_AuditsClean()
+    {
+        // The stores as a host killed between two chunks leaves them: the committed vector rows, and no keyword row,
+        // because the keyword leg is written once, after the last chunk. The rows the resume skips come back from the real
+        // store here, with the content and metadata the keyword index reads.
+        await using var provider = BuildStack(withKeywordIndex: true);
+        using var scope = provider.CreateScope();
+        var pipeline = scope.ServiceProvider.GetRequiredService<IVaultPipeline>();
+        var store = scope.ServiceProvider.GetRequiredService<IVectorStore>();
+        var keyword = scope.ServiceProvider.GetRequiredService<IKeywordSearchService>();
+        var vault = scope.ServiceProvider.GetRequiredService<IVault>();
+        var ct = TestContext.Current.CancellationToken;
+
+        await using (var worker = await StartHostedServicesAsync(provider))
+        {
+            (await vault.MemorizeAsync(_file, waitForCompletion: true, ct)).Stage.Should().Be(ProcessingStage.Memorized);
+        }
+
+        var entry = (await vault.GetAsync(_file, ct))!;
+        var rows = (await store.GetByDocumentIdAsync(entry.FilepathHash, ct)).OrderBy(c => c.ChunkIndex).ToList();
+        rows.Count.Should().BeGreaterThanOrEqualTo(3);
+        await keyword.DeleteChunksAsync(rows.Select(r => r.Id), ct);
+        await store.DeleteAsync(rows[^1].Id, ct);
+
+        var chunking = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<FileVaultOptions>>().Value.Chunking;
+        var resumed = await pipeline.MemorizeAsync(entry, new MemorizeOptions
+        {
+            MaxChunkSize = chunking.MaxChunkSize,
+            OverlapSize = chunking.OverlapSize,
+            Strategy = chunking.Strategy,
+            Language = chunking.Language,
+            StartFromChunkIndex = rows.Count - 2,
+            CheckpointCallback = (_, _) => Task.CompletedTask,
+        }, ct);
+        resumed.Success.Should().BeTrue(resumed.ErrorMessage);
+
+        var audit = await vault.AuditIndexAsync(ct);
+        audit.VectorRowCount.Should().Be(rows.Count);
+        audit.KeywordRowCount.Should().Be(rows.Count);
+        audit.MismatchedEntryCount.Should().Be(0);
+        (await keyword.SearchAsync("generator", cancellationToken: ct))
+            .Should().Contain(r => r.Chunk.Content.Contains("generator", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ADocumentWithAChunkThatHasNoKeywordTerms_AuditsClean_AndRepairConverges()
     {
         // A chunk whose text analyzes to no keyword terms (a block of single letters, symbols) is a vector
