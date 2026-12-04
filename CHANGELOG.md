@@ -6,11 +6,14 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.61.0] - 2026-12-04
 
 ### Fixed
 - **Breaking by observation: a keyword-index repair that returns leaves every entry it checked agreeing on both legs.** `RepairKeywordIndexAsync` reads the keyword leg back after rewriting an entry. An entry whose keyword leg still lacks rows is now a failure in `KeywordIndexRepairException.Failures`, not an entry counted as repaired. Its `Error` is the new `KeywordLegShortfallException`, whose `MissingChunkIds` lists the chunks. Before, such an entry was counted as repaired on every run and the next `AuditIndexAsync` reported it again. One known cause is a chunk with no keyword terms (a block of single letters or symbols): the relational keyword index of FluxIndex 0.109.0 does not store a row for it. **Migration**: catch `KeywordIndexRepairException` around a repair. For a `KeywordLegShortfallException` failure, retrying does not help; with a keyword index that keeps every row it is given, memorizing the entry again or removing the listed vector rows clears it.
 - **A memorize job resumed from its checkpoint leaves the entry as an uninterrupted one would.** A job cut after a checkpoint (a host stopped or killed between two chunks) used to hand only the chunks it embedded after the resume to the legs written at the end of a job. The chunks committed before the cut got no keyword rows, so keyword search missed them until a repair or a re-index, and no graph entities; and when the job was replacing an earlier version of the document, the rows of that version were never removed and kept being returned. The resumed job now writes the keyword rows and builds the graph for every chunk and removes the rows it supersedes. Committed chunks are still not embedded again, except where the store does not hold them: a document edited between the cut and the resume used to lose the passages at the already counted positions. An entry left short by an earlier version is completed by `RepairKeywordIndexAsync`; one that still holds rows of a replaced version needs to be memorized again.
+
+### Dependencies
+- Re-pinned sibling package(s) `FluxIndex.Core` 0.109.0 -> 0.110.0, `FluxIndex.Storage.SQLite` 0.109.0 -> 0.110.0.
 
 ## [0.60.0] - 2026-12-02
 
