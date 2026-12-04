@@ -2713,18 +2713,19 @@ public sealed partial class VaultPipeline : IVaultPipeline
         {
             ct.ThrowIfCancellationRequested();
 
-            // Committed by the cut run: the checkpoint says so and the store still holds the row. The
-            // checkpoint alone counts positions, and a document edited between the two runs has other
-            // passages at those positions; such a chunk is written like any other.
-            if (i <= startFromChunk && stored.TryGetValue(chunks[i].Id, out var committed))
+            var chunk = CreateDocumentChunk(documentId, chunks[i], i, chunks.Count);
+            ApplyChunkMetadata(chunk, entry, chunks[i].Metadata);
+
+            // Committed by the cut run: the checkpoint says so and the store holds this very row. The
+            // checkpoint alone counts positions, and the id alone names a passage: in a document edited
+            // between the two runs another passage can be at a counted position, or the same one at
+            // another. Such a chunk is written like any other.
+            if (i <= startFromChunk && IsUnchanged(chunk, stored))
             {
-                processedChunks.Add(committed);
+                processedChunks.Add(stored[chunk.Id]);
                 skippedCount++;
                 continue;
             }
-
-            var chunk = CreateDocumentChunk(documentId, chunks[i], i, chunks.Count);
-            ApplyChunkMetadata(chunk, entry, chunks[i].Metadata);
 
             if (IsUnchanged(chunk, keep))
             {

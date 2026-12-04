@@ -149,6 +149,23 @@ public sealed class VaultPipelineResumeCompletenessTests : IDisposable
         _keywordRows.Keys.Should().BeEquivalentTo(_vectorRows.Keys);
     }
 
+    [Fact]
+    public async Task ResumedRun_OfADocumentWhosePassagesMoved_WritesTheirNewPositions()
+    {
+        // A chunk id names a passage, not its place: a passage pushed down by an insertion keeps its id, so a stored row
+        // under that id is not yet the row this document needs.
+        var (entry, generation) = await CutAfterCheckpointAsync(withPreviousGeneration: false);
+        var inserted = string.Concat(Enumerable.Repeat("New opening. ", 20))[..200];
+        await File.WriteAllTextAsync(entry.SourcePath, inserted + Text("current"), TestContext.Current.CancellationToken);
+
+        await ResumeAsync(entry);
+
+        _vectorRows.Keys.Should().Contain(generation.Take(LastCommitted + 1), "precondition: the passages themselves did not change");
+        _vectorRows.Values.Select(c => c.ChunkIndex).Should().BeEquivalentTo(Enumerable.Range(0, _vectorRows.Count));
+        _vectorRows.Values.Should().OnlyContain(c => c.TotalChunks == _vectorRows.Count);
+        _keywordRows.Values.Select(c => c.ChunkIndex).Should().BeEquivalentTo(Enumerable.Range(0, _vectorRows.Count));
+    }
+
     private static string Text(string word) =>
         string.Join(" ", Enumerable.Range(0, 40).Select(i => $"Section {i} {word} describes a separate procedure in detail."));
 
