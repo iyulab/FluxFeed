@@ -238,6 +238,46 @@ public sealed class ReadmeDefaultStackChunkIdentityTests : IDisposable
     }
 
     [Fact]
+    public async Task ADocumentWithAChunkThatHasNoKeywordTerms_AuditsClean_AndRepairConverges()
+    {
+        // A chunk whose text analyzes to no keyword terms (a block of single letters, symbols) is a vector
+        // row like any other. If the keyword leg holds no row for it, the audit compares the two legs' ids,
+        // finds it on one side only, and reports the entry on every start; the repair rewrites it and the
+        // keyword leg drops it again, so the audit never changes.
+        // Single letters: the analyzer keeps none of them, and the block is long enough to be its own chunk.
+        var letters = string.Join(' ', Enumerable.Range(0, 200).Select(n => (char)('b' + n % 20)));
+        await File.WriteAllTextAsync(_file,
+            "# Field manual\n\n" +
+            "The generator must be refuelled every six hours during continuous operation; log each refuel.\n\n" +
+            letters + "\n\n" +
+            "Radio checks are performed on the hour with the base station; a missed check is escalated.\n",
+            TestContext.Current.CancellationToken);
+        await using var provider = BuildStack(withKeywordIndex: true);
+        await using var worker = await StartHostedServicesAsync(provider);
+        using var scope = provider.CreateScope();
+        var vault = scope.ServiceProvider.GetRequiredService<IVault>();
+        var store = scope.ServiceProvider.GetRequiredService<IVectorStore>();
+        var keyword = scope.ServiceProvider.GetRequiredService<IKeywordSearchService>();
+
+        var entry = await vault.MemorizeAsync(_file, waitForCompletion: true, TestContext.Current.CancellationToken);
+        entry.Stage.Should().Be(ProcessingStage.Memorized, because: entry.LastError);
+        var chunks = (await store.GetByDocumentIdAsync(entry.FilepathHash, TestContext.Current.CancellationToken)).ToList();
+        chunks.Should().Contain(c => !keyword.Tokenize(c.Content).Any(),
+            "precondition: the block of single letters is a chunk of its own with no keyword terms");
+
+        var first = await vault.AuditIndexAsync(TestContext.Current.CancellationToken);
+        first.MismatchedEntryCount.Should().Be(0, "a plain memorize leaves both legs holding the same chunks");
+        first.KeywordRowCount.Should().Be(first.VectorRowCount);
+
+        await vault.RepairKeywordIndexAsync(KeywordIndexRepairScope.All, TestContext.Current.CancellationToken);
+        var afterRepair = await vault.AuditIndexAsync(TestContext.Current.CancellationToken);
+        afterRepair.MismatchedEntryCount.Should().Be(0, "a repair that returns leaves the audit clean");
+
+        var hits = await keyword.SearchAsync("generator", cancellationToken: TestContext.Current.CancellationToken);
+        hits.Should().ContainSingle(r => r.Chunk.Content.Contains("generator", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task RepairKeywordIndex_All_RewritesAnEntryWhoseLegsAgree_RestoringTheFieldsFromTheVectorLeg()
     {
         // After a text-analyzer or keyword-field change every keyword row is present under the right
