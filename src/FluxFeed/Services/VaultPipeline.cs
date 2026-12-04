@@ -1974,20 +1974,11 @@ public sealed partial class VaultPipeline : IVaultPipeline
         // indexing step, and returning a document twice for a few seconds is recoverable in a way
         // that returning it zero times is not.
         //
-        // A RESUMED run is deliberately excluded. StartFromChunkIndex means chunks 0..N are already
-        // committed and this run writes only the tail, so the previous rows are not a superseded
-        // generation - they are this generation's prefix. Deleting them (before OR after) discards
-        // the very rows the resume is built on: the unconditional delete that used to sit here
-        // wiped them, and IndexChunksResumableAsync then skipped rewriting them on the recorded
-        // assumption that they existed, so every host restart mid-indexing silently truncated the
-        // document to its tail.
-        var isResumedRun = options.CheckpointCallback != null && options.StartFromChunkIndex >= 0;
-
-        IReadOnlyList<string> previousChunkIds = [];
-        if (!isResumedRun)
-        {
-            previousChunkIds = await GetIndexedChunkIdsAsync(entry, ct);
-        }
+        // A RESUMED run (StartFromChunkIndex >= 0) captures them too. What is stored then is a mix: the
+        // rows the cut run committed, which belong to this generation and are kept because their ids
+        // are this generation's ids, and the rows of the generation before, which the cut run never
+        // got to drop.
+        var previousChunkIds = await GetIndexedChunkIdsAsync(entry, ct);
 
         // Get all vault content (refined.md + append-text.md + qa.md)
         var vaultContent = await _storage.GetAllVaultContentAsync(entry, ct);
@@ -2060,10 +2051,8 @@ public sealed partial class VaultPipeline : IVaultPipeline
         var textChunks = chunks.Select((c, i) => new VaultChunk(textIds[i], c.Text, TextChunkMetadata(c, tables))).ToList();
 
         // What this document's rows hold now, by id: a stored context can be reused and a row identical to its
-        // replacement need not be embedded again. A resumed run writes only its tail and compares nothing.
-        var stored = isResumedRun
-            ? EmptyStoredChunks
-            : await GetStoredChunksAsync(textChunks.Select(c => c.Id).Concat(imageChunks.Select(c => c.Id)).ToList(), ct);
+        // replacement need not be embedded again. A resumed run also reads here which rows the cut run really committed.
+        var stored = await GetStoredChunksAsync(textChunks.Select(c => c.Id).Concat(imageChunks.Select(c => c.Id)).ToList(), ct);
 
         var contextPending = false;
         if (SupportsContextualEnrichment)
@@ -2149,9 +2138,11 @@ public sealed partial class VaultPipeline : IVaultPipeline
                     ex);
             }
 
-            // Only now is the previous generation superseded - the part of it this run did not
-            // write again.
-            var supersededChunkIds = previousChunkIds.Except(attemptedChunkIds, StringComparer.Ordinal).ToList();
+            // Only now is the previous generation superseded - the part of it this generation does
+            // not hold. On a resumed run the generation is more than what this run wrote.
+            var supersededChunkIds = previousChunkIds
+                .Except(written.Select(c => c.Id), StringComparer.Ordinal)
+                .ToList();
             await DeleteChunksAsync(supersededChunkIds, GraphPartitionFor(options.GraphRAGOptions), ct);
 
             if (written.Count == 0 && supersededChunkIds.Count > 0)
@@ -2497,7 +2488,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         IReadOnlyList<DocumentChunk> indexedChunks;
         if (options.CheckpointCallback != null)
         {
-            indexedChunks = await IndexChunksResumableAsync(entry, chunks, options.StartFromChunkIndex, options.CheckpointCallback, attemptedChunkIds, keep, counters, ct);
+            indexedChunks = await IndexChunksResumableAsync(entry, chunks, options.StartFromChunkIndex, options.CheckpointCallback, attemptedChunkIds, stored, keep, counters, ct);
         }
         else
         {
@@ -2561,7 +2552,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
                 "Register it via AddFullGraphRAG(), or set MemorizeOptions.EnableGraphRAG = false.");
         }
 
-        // Nothing newly indexed this run (e.g. resumable path resumed past the last chunk) — skip.
+        // No chunk at all: nothing to build from.
         if (indexedChunks.Count == 0)
         {
             return;
@@ -2698,9 +2689,10 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// becomes O(remaining_chunks) instead of O(total_chunks).
     /// </summary>
     /// <returns>
-    /// The chunks newly embedded and stored in this run, for downstream GraphRAG indexing.
-    /// On a resumed run this excludes already-committed chunks (skipped), so GraphRAG sees only
-    /// the remaining tail; a full re-index (RefreshAsync) rebuilds the complete graph.
+    /// Every chunk of the document, in order: the ones this run wrote and, on a resumed run, the rows
+    /// the cut run had already committed. The keyword and graph legs are written once, after the
+    /// vector rows, so a cut run wrote them for none of its chunks; handing on only the tail left
+    /// both legs short of the committed chunks.
     /// </returns>
     private async Task<IReadOnlyList<DocumentChunk>> IndexChunksResumableAsync(
         VaultEntry entry,
@@ -2708,6 +2700,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         int startFromChunk,
         Func<int, CancellationToken, Task> checkpointCallback,
         ICollection<string> attemptedChunkIds,
+        IReadOnlyDictionary<string, DocumentChunk> stored,
         IReadOnlyDictionary<string, DocumentChunk> keep,
         IndexCounters counters,
         CancellationToken ct)
@@ -2720,9 +2713,12 @@ public sealed partial class VaultPipeline : IVaultPipeline
         {
             ct.ThrowIfCancellationRequested();
 
-            if (i <= startFromChunk)
+            // Committed by the cut run: the checkpoint says so and the store still holds the row. The
+            // checkpoint alone counts positions, and a document edited between the two runs has other
+            // passages at those positions; such a chunk is written like any other.
+            if (i <= startFromChunk && stored.TryGetValue(chunks[i].Id, out var committed))
             {
-                // Already committed in a previous run; the corresponding row exists in vector_chunks.
+                processedChunks.Add(committed);
                 skippedCount++;
                 continue;
             }
@@ -2762,7 +2758,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         }
 
         if (skippedCount > 0)
-            LogIndexedChunksResumable(_logger, processedChunks.Count, skippedCount, documentId);
+            LogIndexedChunksResumable(_logger, processedChunks.Count - skippedCount, skippedCount, documentId);
         else
             LogIndexedChunks(_logger, processedChunks.Count, documentId);
 

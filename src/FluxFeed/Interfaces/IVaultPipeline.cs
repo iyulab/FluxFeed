@@ -277,8 +277,9 @@ public sealed class MemorizeOptions
     public bool PreserveAppendText { get; set; } = true;
 
     /// <summary>
-    /// When >= 0, the pipeline skips chunks at index 0..StartFromChunkIndex on the assumption
-    /// they are already committed in the vector store (from a previous run that was interrupted).
+    /// When >= 0, the pipeline does not embed again the chunks at index 0..StartFromChunkIndex that the
+    /// vector store holds (committed by a previous run that was interrupted); one it does not hold is written.
+    /// The run still leaves the keyword index, the graph and the superseded rows as an uninterrupted run would.
     /// Combined with CheckpointCallback, this enables resumable indexing after host restarts.
     /// Default: -1 (process all chunks, no skip).
     /// </summary>
