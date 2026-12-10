@@ -6,6 +6,11 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [Unreleased]
+
+### Dependencies
+- Re-pinned third-party packages: `Microsoft.Data.Sqlite` 11.0.0 -> 11.0.1, `Microsoft.Extensions.Hosting.Abstractions` 11.0.0 -> 11.0.1, `Microsoft.Extensions.Options` 11.0.0 -> 11.0.1.
+
 ## [0.61.0] - 2026-12-04
 
 ### Fixed
