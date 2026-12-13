@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+          global-json-file: global.json
       - run: dotnet restore FluxFeed.slnx
       - run: dotnet build FluxFeed.slnx --configuration Release --no-restore
       - run: dotnet test --solution FluxFeed.slnx --configuration Release --no-build --filter-not-trait "Category=Integration" --hangdump --hangdump-timeout 5m
