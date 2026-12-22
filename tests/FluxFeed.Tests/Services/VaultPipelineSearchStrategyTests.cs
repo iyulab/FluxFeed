@@ -6,6 +6,7 @@ using FluxFeed.Interfaces;
 using FluxFeed.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using Xunit;
 
 namespace FluxFeed.Tests.Services;
@@ -60,9 +61,12 @@ public class VaultPipelineSearchStrategyTests
     {
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Any<HybridSearchOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>
+            .Returns(new HybridSearchResponse
             {
-                new() { Chunk = new DocumentChunk { Id = "hyb-chunk", DocumentId = "doc-2", Content = "fused hit", ChunkIndex = 1 }, FusedScore = 0.95 }
+                Results =
+                [
+                    new() { Chunk = new DocumentChunk { Id = "hyb-chunk", DocumentId = "doc-2", Content = "fused hit", ChunkIndex = 1 }, FusedScore = 0.95 }
+                ]
             });
         var pipeline = CreatePipeline(hybrid);
 
@@ -93,10 +97,13 @@ public class VaultPipelineSearchStrategyTests
     {
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Any<HybridSearchOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>
+            .Returns(new HybridSearchResponse
             {
-                new() { Chunk = new DocumentChunk { Id = "a", DocumentId = "keep", Content = "in scope", ChunkIndex = 0 }, FusedScore = 0.9 },
-                new() { Chunk = new DocumentChunk { Id = "b", DocumentId = "drop", Content = "out of scope", ChunkIndex = 0 }, FusedScore = 0.8 }
+                Results =
+                [
+                    new() { Chunk = new DocumentChunk { Id = "a", DocumentId = "keep", Content = "in scope", ChunkIndex = 0 }, FusedScore = 0.9 },
+                    new() { Chunk = new DocumentChunk { Id = "b", DocumentId = "drop", Content = "out of scope", ChunkIndex = 0 }, FusedScore = 0.8 }
+                ]
             });
         var pipeline = CreatePipeline(hybrid);
 
@@ -280,9 +287,12 @@ public class VaultPipelineSearchStrategyTests
         NativeStoreReturning(out var store);
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Any<HybridSearchOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>
+            .Returns(new HybridSearchResponse
             {
-                new() { Chunk = new DocumentChunk { Id = "h", DocumentId = "doc-hybrid", Content = "registered fusion", ChunkIndex = 0 }, FusedScore = 0.7 }
+                Results =
+                [
+                    new() { Chunk = new DocumentChunk { Id = "h", DocumentId = "doc-hybrid", Content = "registered fusion", ChunkIndex = 0 }, FusedScore = 0.7 }
+                ]
             });
         var pipeline = CreatePipelineWith(store, hybrid, KeywordIndexReturning());
 
@@ -357,7 +367,7 @@ public class VaultPipelineSearchStrategyTests
     {
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Any<HybridSearchOptions?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>());
+            .Returns(new HybridSearchResponse { Results = [] });
         var pipeline = CreatePipeline(hybrid);
 
         await pipeline.SearchAsync("q", documentIds: new[] { "keep" }, topK: 5, minScore: 0f, strategy: VaultSearchStrategy.Hybrid, ct: TestContext.Current.CancellationToken);
@@ -426,7 +436,7 @@ public class VaultPipelineSearchStrategyTests
         HybridSearchOptions? seen = null;
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Do<HybridSearchOptions?>(o => seen = o), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>());
+            .Returns(new HybridSearchResponse { Results = [] });
         var pipeline = CreatePipeline(hybrid);
 
         await pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid,
@@ -444,7 +454,7 @@ public class VaultPipelineSearchStrategyTests
         HybridSearchOptions? seen = null;
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Do<HybridSearchOptions?>(o => seen = o), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>());
+            .Returns(new HybridSearchResponse { Results = [] });
         var pipeline = CreatePipeline(hybrid);
 
         await pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid, ct: TestContext.Current.CancellationToken);
@@ -461,7 +471,7 @@ public class VaultPipelineSearchStrategyTests
         HybridSearchOptions? seen = null;
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Do<HybridSearchOptions?>(o => seen = o), Arg.Any<CancellationToken>())
-            .Returns(new List<HybridSearchResult>());
+            .Returns(new HybridSearchResponse { Results = [] });
         var pipeline = CreatePipeline(hybrid);
 
         await pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid,
@@ -529,5 +539,112 @@ public class VaultPipelineSearchStrategyTests
         var act = () => new VaultSearchFusion(FusionMethod.RRF, weight);
 
         act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    // What a failed leg looks like to the caller: the answer says so, or the search fails, as asked.
+
+    private static IKeywordSearchService FailingKeywordIndex()
+    {
+        var keyword = Substitute.For<IKeywordSearchService>();
+        keyword.SearchAsync(Arg.Any<string>(), Arg.Any<KeywordSearchOptions?>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new TimeoutException("keyword index is down"));
+        return keyword;
+    }
+
+    [Fact]
+    public async Task HybridSearch_WhenTheKeywordIndexFails_AnswersFromTheVectorLegAndReportsIt()
+    {
+        NativeStoreReturning(out var store);
+        var pipeline = CreatePipelineWith(store, hybrid: null, FailingKeywordIndex());
+
+        var response = await pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid, ct: TestContext.Current.CancellationToken);
+
+        response.ExecutedStrategy.Should().Be(VaultSearchStrategy.Hybrid);
+        response.IsDegraded.Should().BeTrue();
+        response.Results.Should().ContainSingle();
+        response.Legs.Single(l => l.Leg == HybridLeg.Vector).Status.Should().Be(HybridLegStatus.Completed);
+        response.Legs.Single(l => l.Leg == HybridLeg.Keyword).Exception.Should().BeOfType<TimeoutException>();
+    }
+
+    [Fact]
+    public async Task HybridSearch_WhenBothLegsAnswer_IsNotDegraded()
+    {
+        NativeStoreReturning(out var store);
+        var pipeline = CreatePipelineWith(store, hybrid: null, KeywordIndexReturning());
+
+        var response = await pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid, ct: TestContext.Current.CancellationToken);
+
+        response.IsDegraded.Should().BeFalse();
+        response.Legs.Should().HaveCount(2).And.OnlyContain(l => l.Status == HybridLegStatus.Completed);
+    }
+
+    [Fact]
+    public async Task HybridSearch_AskedToThrow_FailsWhenTheKeywordIndexFails()
+    {
+        NativeStoreReturning(out var store);
+        var pipeline = CreatePipelineWith(store, hybrid: null, FailingKeywordIndex());
+
+        var act = () => pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid,
+            legFailure: LegFailureMode.Throw, ct: TestContext.Current.CancellationToken);
+
+        (await act.Should().ThrowAsync<HybridSearchLegException>()).WithInnerException<TimeoutException>();
+    }
+
+    private VaultPipeline NativePipelineFailingWith(Exception failure, out IVectorStore store)
+    {
+        var native = NativeStoreReturning(out store);
+        native.HybridSearchAsync(
+                Arg.Any<float[]>(), Arg.Any<string>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<float?>(), Arg.Any<Dictionary<string, object>?>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(failure);
+        return CreatePipelineWith(store, hybrid: null, keyword: null);
+    }
+
+    [Fact]
+    public async Task NativeHybridSearch_WhenTheStoreFails_AnswersFromTheVectorLegAndReportsIt()
+    {
+        var failure = new InvalidOperationException("text index is damaged");
+        var pipeline = NativePipelineFailingWith(failure, out _);
+
+        var response = await pipeline.SearchAsync("q", documentIds: ["doc-kw"], topK: 5, strategy: VaultSearchStrategy.Hybrid, ct: TestContext.Current.CancellationToken);
+
+        response.IsDegraded.Should().BeTrue();
+        response.Results.Should().ContainSingle().Which.DocumentId.Should().Be("doc-kw");
+        response.Legs.Single(l => l.Leg == HybridLeg.Keyword).Exception.Should().BeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task NativeHybridSearch_AskedToThrow_PassesTheStoresExceptionOn()
+    {
+        var pipeline = NativePipelineFailingWith(new InvalidOperationException("text index is damaged"), out _);
+
+        var act = () => pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid,
+            legFailure: LegFailureMode.Throw, ct: TestContext.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("text index is damaged");
+    }
+
+    [Fact]
+    public async Task NativeHybridSearch_WhenTheVectorLegFailsToo_Throws()
+    {
+        var pipeline = NativePipelineFailingWith(new InvalidOperationException("store is down"), out var store);
+        store.SearchAsync(Arg.Any<float[]>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<Dictionary<string, object>?>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new TimeoutException("store is down"));
+
+        var act = () => pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid, ct: TestContext.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<TimeoutException>();
+    }
+
+    [Fact]
+    public async Task NativeHybridSearch_CancelledByTheCaller_IsNotAnsweredByTheVectorLeg()
+    {
+        using var cts = new CancellationTokenSource();
+        var pipeline = NativePipelineFailingWith(new OperationCanceledException(), out var store);
+        await cts.CancelAsync();
+
+        var act = () => pipeline.SearchAsync("q", topK: 5, strategy: VaultSearchStrategy.Hybrid, ct: cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await store.DidNotReceive().SearchAsync(Arg.Any<float[]>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<Dictionary<string, object>?>(), Arg.Any<CancellationToken>());
     }
 }

@@ -1147,6 +1147,13 @@ public sealed class VaultSearchOptions
     public int? RerankCandidateCount { get; init; }
 
     /// <summary>
+    /// How many characters of each chunk the reranker reads. Null (the default) hands it the whole chunk. Set it when the
+    /// reranker's server rejects long input or bills by it. Ignored when <see cref="UseReranker"/> is not set. Same
+    /// meaning as FluxIndex <c>SearchOptions.RerankMaxContentLength</c>.
+    /// </summary>
+    public int? RerankMaxContentLength { get; init; }
+
+    /// <summary>
     /// How a <see cref="VaultSearchStrategy.Hybrid"/> search fuses its vector and keyword legs. Null (the default)
     /// leaves the choice to FluxIndex's hybrid search, so its default — and any change to it — applies. Set it to
     /// pin a retrieval policy, e.g. <c>new VaultSearchFusion(FusionMethod.RRF)</c> to keep rank fusion with FluxIndex's
@@ -1156,6 +1163,16 @@ public sealed class VaultSearchOptions
     /// <see cref="FluxIndex.Core.Domain.Models.FusionMethod.RRF"/> throws <see cref="NotSupportedException"/> instead of being ignored.
     /// </summary>
     public VaultSearchFusion? Fusion { get; init; }
+
+    /// <summary>
+    /// What a <see cref="VaultSearchStrategy.Hybrid"/> search does when one of its legs fails. The default,
+    /// <see cref="FluxIndex.Core.Domain.Models.LegFailureMode.Degrade"/>, answers from the other leg and says so in
+    /// <see cref="VaultSearchResult.IsDegraded"/>; <see cref="FluxIndex.Core.Domain.Models.LegFailureMode.Throw"/> fails
+    /// the search with <see cref="FluxIndex.Core.Domain.Models.HybridSearchLegException"/> (on the store-native leg, with
+    /// the store's own exception). A search no leg could answer throws in both modes. Ignored by the other strategies,
+    /// which have one leg and throw when it fails.
+    /// </summary>
+    public FluxIndex.Core.Domain.Models.LegFailureMode LegFailure { get; init; }
 
     /// <summary>
     /// Creates options for searching all files.
@@ -1273,6 +1290,19 @@ public sealed class VaultSearchResult
     /// as the effective strategy.
     /// </summary>
     public VaultSearchStrategy ExecutedStrategy { get; init; } = VaultSearchStrategy.Vector;
+
+    /// <summary>
+    /// What each leg of a hybrid search did - completed with how many candidates, failed with which exception, or not
+    /// available. Empty for the other strategies and for a store-native hybrid search that succeeded, which does not
+    /// report its legs.
+    /// </summary>
+    public IReadOnlyList<FluxIndex.Core.Domain.Models.HybridLegReport> Legs { get; init; } = [];
+
+    /// <summary>
+    /// Whether a leg of the hybrid search failed and the items come from the others: an empty or short result may then
+    /// mean an outage, not that nothing matches.
+    /// </summary>
+    public bool IsDegraded => Legs.Any(leg => leg.Status == FluxIndex.Core.Domain.Models.HybridLegStatus.Failed);
 
     /// <summary>
     /// Creates an empty result.

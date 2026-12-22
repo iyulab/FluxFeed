@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using FluxIndex.Core.Domain.Models;
 using FluxFeed.Domain.Entities;
 using FluxFeed.Domain.ValueObjects;
 using FluxFeed.Domain.Enums;
@@ -934,7 +935,7 @@ public class VaultManagerTests : IDisposable
         CreateEntryWithMetadataAtStage(file, ProcessingStage.Memorized);
 
         _pipelineMock
-            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>())
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
             .Returns(new VaultPipelineSearchResponse([], VaultSearchStrategy.Hybrid));
 
         var result = await _vault.SearchAsync("query", new VaultSearchOptions { SearchStrategy = VaultSearchStrategy.Hybrid }, CancellationToken.None);
@@ -945,7 +946,27 @@ public class VaultManagerTests : IDisposable
         // The requested strategy must be forwarded to the pipeline (carrier wired through).
         await _pipelineMock.Received().SearchAsync(
             Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(),
-            VaultSearchStrategy.Hybrid, Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>());
+            VaultSearchStrategy.Hybrid, Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SearchAsync_ForwardsLegFailureAndSurfacesTheLegs()
+    {
+        var file = CreateTestFile("leg-failure.txt", "content");
+        CreateEntryWithMetadataAtStage(file, ProcessingStage.Memorized);
+        var failed = new HybridLegReport(HybridLeg.Keyword, HybridLegStatus.Failed, 0) { Exception = new TimeoutException() };
+        _pipelineMock
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
+            .Returns(new VaultPipelineSearchResponse([], VaultSearchStrategy.Hybrid) { Legs = [failed] });
+
+        var result = await _vault.SearchAsync("query",
+            new VaultSearchOptions { SearchStrategy = VaultSearchStrategy.Hybrid, LegFailure = LegFailureMode.Throw }, CancellationToken.None);
+
+        result.IsDegraded.Should().BeTrue();
+        result.Legs.Should().ContainSingle().Which.Should().BeSameAs(failed);
+        await _pipelineMock.Received().SearchAsync(
+            Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(),
+            VaultSearchStrategy.Hybrid, Arg.Any<VaultSearchFusion?>(), LegFailureMode.Throw, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -954,7 +975,7 @@ public class VaultManagerTests : IDisposable
         var file = CreateTestFile("fusion-forward.txt", "content");
         CreateEntryWithMetadataAtStage(file, ProcessingStage.Memorized);
         _pipelineMock
-            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>())
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
             .Returns(new VaultPipelineSearchResponse([], VaultSearchStrategy.Hybrid));
         var fusion = new VaultSearchFusion(FluxIndex.Core.Domain.Models.FusionMethod.RRF, VectorWeight: 0.8);
 
@@ -962,7 +983,7 @@ public class VaultManagerTests : IDisposable
 
         await _pipelineMock.Received().SearchAsync(
             Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(),
-            VaultSearchStrategy.Hybrid, fusion, Arg.Any<CancellationToken>());
+            VaultSearchStrategy.Hybrid, fusion, Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -973,7 +994,7 @@ public class VaultManagerTests : IDisposable
 
         // Pipeline reports it actually ran vector (no IHybridSearchService registered downstream).
         _pipelineMock
-            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>())
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
             .Returns(new VaultPipelineSearchResponse([], VaultSearchStrategy.Vector));
 
         var result = await _vault.SearchAsync("query", new VaultSearchOptions { SearchStrategy = VaultSearchStrategy.Hybrid }, CancellationToken.None);
@@ -998,7 +1019,7 @@ public class VaultManagerTests : IDisposable
         cts.Cancel();
 
         _pipelineMock
-            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>())
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new OperationCanceledException(cts.Token));
 
         // Act
@@ -1016,7 +1037,7 @@ public class VaultManagerTests : IDisposable
         CreateEntryWithMetadataAtStage(file, ProcessingStage.Memorized);
 
         _pipelineMock
-            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>())
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new OperationCanceledException());
 
         // Act
@@ -1034,7 +1055,7 @@ public class VaultManagerTests : IDisposable
         CreateEntryWithMetadataAtStage(file, ProcessingStage.Memorized);
 
         _pipelineMock
-            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<CancellationToken>())
+            .SearchAsync(Arg.Any<string>(), Arg.Any<IEnumerable<string>?>(), Arg.Any<int>(), Arg.Any<float>(), Arg.Any<VaultSearchStrategy>(), Arg.Any<VaultSearchFusion?>(), Arg.Any<LegFailureMode>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("boom"));
 
         // Act

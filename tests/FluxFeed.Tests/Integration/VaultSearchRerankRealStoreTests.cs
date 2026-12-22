@@ -70,6 +70,25 @@ public sealed class VaultSearchRerankRealStoreTests : IDisposable
         result.Items.Should().HaveCount(2);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(256)]
+    public async Task RerankMaxContentLength_ReachesTheReranker(int? length)
+    {
+        var reranker = new ReversingReranker();
+        await using var provider = BuildStack(reranker);
+        await using var worker = await StartHostedServicesAsync(provider);
+        using var scope = provider.CreateScope();
+        var vault = scope.ServiceProvider.GetRequiredService<IVault>();
+        await MemorizeAllAsync(vault);
+
+        await vault.SearchAsync(Query,
+            new VaultSearchOptions { UseReranker = true, RerankMaxContentLength = length }, TestContext.Current.CancellationToken);
+
+        reranker.Calls.Should().Be(1);
+        reranker.LastMaxContentLength.Should().Be(length);
+    }
+
     [Fact]
     public async Task Default_DoesNotRerank()
     {
@@ -180,6 +199,7 @@ public sealed class VaultSearchRerankRealStoreTests : IDisposable
     {
         public int Calls { get; private set; }
         public int LastCandidateCount { get; private set; }
+        public int? LastMaxContentLength { get; private set; }
 
         public Task<IEnumerable<RerankResult>> RerankAsync(
             string query, IEnumerable<RetrievalCandidate> candidates, RerankOptions? options = null, CancellationToken cancellationToken = default)
@@ -187,6 +207,7 @@ public sealed class VaultSearchRerankRealStoreTests : IDisposable
             Calls++;
             var list = candidates.ToList();
             LastCandidateCount = list.Count;
+            LastMaxContentLength = options?.MaxContentLength;
             var topN = options?.TopN ?? list.Count;
             var results = list.AsEnumerable().Reverse().Take(topN).Select((c, i) => new RerankResult
             {

@@ -322,7 +322,7 @@ public sealed class VaultFactoryTests : IDisposable
         var hybrid = Substitute.For<IHybridSearchService>();
         hybrid.SearchAsync(Arg.Any<string>(), Arg.Any<FluxIndex.Core.Domain.Models.HybridSearchOptions>(),
                 Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IReadOnlyList<FluxIndex.Core.Domain.Models.HybridSearchResult>>([]));
+            .Returns(new FluxIndex.Core.Domain.Models.HybridSearchResponse { Results = [] });
         using var factory = CreateFactory(hybridSearch: hybrid);
 
         factory.GetOrCreate(TenantId);

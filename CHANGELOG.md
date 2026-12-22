@@ -8,6 +8,16 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ## [Unreleased]
 
+### Added
+- **A hybrid search says which legs answered.** `VaultSearchResult.Legs` (and `VaultPipelineSearchResponse.Legs`) reports each leg as completed, failed with its exception, or not available, and `IsDegraded` is `true` when one failed. `VaultSearchOptions.LegFailure = LegFailureMode.Throw` fails the search instead of answering from the other leg.
+- **`VaultSearchOptions.RerankMaxContentLength`** sets how many characters of each chunk the reranker reads.
+
+### Changed
+- **Breaking: `IVaultPipeline.SearchAsync` takes `legFailure` before the cancellation token.** **Migration**: an implementation or test double adds the parameter; a caller that passes the token by position names it (`ct:`).
+- **Breaking: a hybrid search throws when no leg could answer** (`HybridSearchLegException`, or the store's own exception on the native leg). Over a keyword index it returned an empty result. **Migration**: catch it where an outage was treated as no results.
+- **Breaking: a reranker reads the whole chunk**; it read the first 512 characters, so scores and order change for longer chunks, and a server that rejects long input fails the search. **Migration**: set `RerankMaxContentLength` to 512 to keep the old behaviour, or to what your server accepts.
+- **Breaking: a registered `IHybridSearchService` of your own returns `HybridSearchResponse`** (FluxIndex 0.114.0). **Migration**: return `new HybridSearchResponse { Results = … }`.
+
 ### Dependencies
 - Re-pinned sibling package(s) `FileFlux` 0.72.0 -> 0.72.1, `FluxGuard.Remote` 0.28.0 -> 0.30.0, `FluxIndex.Core` 0.110.0 -> 0.111.0, `FluxIndex.Storage.SQLite` 0.110.0 -> 0.111.0.
 - Re-pinned sibling package(s) `FluxIndex.Core` 0.111.0 -> 0.112.0, `FluxIndex.Storage.SQLite` 0.111.0 -> 0.112.0.

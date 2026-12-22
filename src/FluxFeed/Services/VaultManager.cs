@@ -1777,10 +1777,10 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
 
         // Execute pipeline search with the requested strategy
         var pipelineResponse = await _pipeline.SearchAsync(
-            query, documentIds, fetchCount, options.MinScore, options.SearchStrategy, options.Fusion, ct);
+            query, documentIds, fetchCount, options.MinScore, options.SearchStrategy, options.Fusion, options.LegFailure, ct);
 
         var ranked = options.UseReranker
-            ? await RerankAsync(query, pipelineResponse.Results, options.TopK, ct)
+            ? await RerankAsync(query, pipelineResponse.Results, options.TopK, options.RerankMaxContentLength, ct)
             : pipelineResponse.Results.Select(r => (Result: r, Score: r.Score, RetrievalScore: (float?)null)).ToList();
 
         // Map to VaultSearchResultItem
@@ -1814,7 +1814,8 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             DocumentsSearched = targetEntries.Count,
             Duration = sw.Elapsed,
             RequestedStrategy = options.SearchStrategy,
-            ExecutedStrategy = pipelineResponse.ExecutedStrategy
+            ExecutedStrategy = pipelineResponse.ExecutedStrategy,
+            Legs = pipelineResponse.Legs
         };
     }
 
@@ -1894,6 +1895,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         string query,
         IReadOnlyList<PipelineSearchResult> results,
         int topK,
+        int? maxContentLength,
         CancellationToken ct)
     {
         var ranked = new List<(PipelineSearchResult Result, float Score, float? RetrievalScore)>(Math.Min(topK, results.Count));
@@ -1919,7 +1921,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             });
         }
 
-        var reranked = await _reranker!.RerankAsync(query, candidates, new RerankOptions { TopN = topK }, ct);
+        var reranked = await _reranker!.RerankAsync(query, candidates, new RerankOptions { TopN = topK, MaxContentLength = maxContentLength }, ct);
         foreach (var item in reranked.OrderBy(x => x.NewRank).ThenByDescending(x => x.RerankScore))
         {
             if (ranked.Count == topK || !byId.Remove(item.Id, out var result))

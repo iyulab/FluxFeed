@@ -189,8 +189,11 @@ public interface IVaultPipeline
     /// executed.</param>
     /// <param name="fusion">How a hybrid search fuses its legs (<see cref="VaultSearchOptions.Fusion"/>); null leaves it
     /// to FluxIndex. Ignored by the other strategies.</param>
+    /// <param name="legFailure">What a hybrid search does when one of its legs fails
+    /// (<see cref="VaultSearchOptions.LegFailure"/>). Ignored by the other strategies.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>Search results plus the strategy that was actually executed.</returns>
+    /// <returns>Search results, the strategy that was actually executed and, for a hybrid search, what each leg
+    /// did.</returns>
     Task<VaultPipelineSearchResponse> SearchAsync(
         string query,
         IEnumerable<string>? documentIds = null,
@@ -198,6 +201,7 @@ public interface IVaultPipeline
         float minScore = 0.0f,
         VaultSearchStrategy strategy = VaultSearchStrategy.Vector,
         VaultSearchFusion? fusion = null,
+        FluxIndex.Core.Domain.Models.LegFailureMode legFailure = FluxIndex.Core.Domain.Models.LegFailureMode.Degrade,
         CancellationToken ct = default);
 
     /// <summary>
@@ -227,7 +231,17 @@ public interface IVaultPipeline
 /// <param name="ExecutedStrategy">The strategy the pipeline actually ran.</param>
 public sealed record VaultPipelineSearchResponse(
     IReadOnlyList<PipelineSearchResult> Results,
-    VaultSearchStrategy ExecutedStrategy);
+    VaultSearchStrategy ExecutedStrategy)
+{
+    /// <summary>
+    /// What each leg of a hybrid search did; empty for the other strategies and for a store-native hybrid search that
+    /// succeeded, which does not report its legs.
+    /// </summary>
+    public IReadOnlyList<FluxIndex.Core.Domain.Models.HybridLegReport> Legs { get; init; } = [];
+
+    /// <summary>Whether a leg of the hybrid search failed and the results come from the others.</summary>
+    public bool IsDegraded => Legs.Any(leg => leg.Status == FluxIndex.Core.Domain.Models.HybridLegStatus.Failed);
+}
 
 /// <summary>
 /// Options for memorize/refresh operations.

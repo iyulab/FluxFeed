@@ -1613,6 +1613,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         float minScore = 0.0f,
         VaultSearchStrategy strategy = VaultSearchStrategy.Vector,
         VaultSearchFusion? fusion = null,
+        FluxIndex.Core.Domain.Models.LegFailureMode legFailure = FluxIndex.Core.Domain.Models.LegFailureMode.Degrade,
         CancellationToken ct = default)
     {
         if (_vectorStore == null || _embeddingService == null)
@@ -1641,16 +1642,16 @@ public sealed partial class VaultPipeline : IVaultPipeline
                         "FusionMethod.RRF, or register an IKeywordSearchService so hybrid search fuses through FluxIndex.");
                 }
 
-                var nativeResults = await NativeHybridSearchAsync(nativeHybrid, query, docIdSet, topK, minScore, (float?)fusion?.VectorWeight, ct);
-                LogSearchResults(_logger, query, nativeResults.Count);
-                return new VaultPipelineSearchResponse(nativeResults, VaultSearchStrategy.Hybrid);
+                var native = await NativeHybridSearchAsync(nativeHybrid, query, docIdSet, topK, minScore, (float?)fusion?.VectorWeight, legFailure, ct);
+                LogSearchResults(_logger, query, native.Results.Count);
+                return native;
             }
 
             if (_hybridKeywordLeg == HybridKeywordLeg.KeywordIndex && _hybridSearch != null)
             {
-                var hybridResults = await HybridSearchAsync(query, docIdSet, topK, minScore, fusion, ct);
-                LogSearchResults(_logger, query, hybridResults.Count);
-                return new VaultPipelineSearchResponse(hybridResults, VaultSearchStrategy.Hybrid);
+                var hybrid = await HybridSearchAsync(query, docIdSet, topK, minScore, fusion, legFailure, ct);
+                LogSearchResults(_logger, query, hybrid.Results.Count);
+                return hybrid;
             }
 
             // Neither a native-hybrid store nor a hybrid service — degrade to vector and report
@@ -1754,7 +1755,16 @@ public sealed partial class VaultPipeline : IVaultPipeline
     {
         // Generate query embedding
         var queryEmbedding = await _embeddingService!.GenerateQueryEmbeddingAsync(query, ct);
+        return await VectorSearchAsync(queryEmbedding, docIdSet, topK, minScore, ct);
+    }
 
+    private async Task<IReadOnlyList<PipelineSearchResult>> VectorSearchAsync(
+        float[] queryEmbedding,
+        HashSet<string>? docIdSet,
+        int topK,
+        float minScore,
+        CancellationToken ct)
+    {
         // Push the document-id scope into the query itself — without this,
         // a scoped search over a shared index returns whatever survives filtering the global top N,
         // so scoped chunks that lose the unscoped ranking race get zero results even when they match
@@ -1816,12 +1826,13 @@ public sealed partial class VaultPipeline : IVaultPipeline
             .ToList();
     }
 
-    private async Task<IReadOnlyList<PipelineSearchResult>> HybridSearchAsync(
+    private async Task<VaultPipelineSearchResponse> HybridSearchAsync(
         string query,
         HashSet<string>? docIdSet,
         int topK,
         float minScore,
         VaultSearchFusion? fusion,
+        FluxIndex.Core.Domain.Models.LegFailureMode legFailure,
         CancellationToken ct)
     {
         var options = new FluxIndex.Core.Domain.Models.HybridSearchOptions
@@ -1839,7 +1850,8 @@ public sealed partial class VaultPipeline : IVaultPipeline
                 // threshold there would drop every hit.
                 MinScore = minScore
             },
-            SparseOptions = new FluxIndex.Core.Domain.Models.SparseSearchOptions { MaxResults = topK * 2 }
+            SparseOptions = new FluxIndex.Core.Domain.Models.SparseSearchOptions { MaxResults = topK * 2 },
+            LegFailure = legFailure
         };
         if (fusion != null)
         {
@@ -1852,17 +1864,21 @@ public sealed partial class VaultPipeline : IVaultPipeline
         if (BuildDocScopeFilter(docIdSet) is { } scopeFilter)
             options.Filters = scopeFilter;
 
-        var hybridResults = await _hybridSearch!.SearchAsync(query, options, ct);
-        return ProjectHybrid(hybridResults, docIdSet, topK);
+        var response = await _hybridSearch!.SearchAsync(query, options, ct);
+        return new VaultPipelineSearchResponse(ProjectHybrid(response.Results, docIdSet, topK), VaultSearchStrategy.Hybrid)
+        {
+            Legs = response.Legs
+        };
     }
 
-    private async Task<IReadOnlyList<PipelineSearchResult>> NativeHybridSearchAsync(
+    private async Task<VaultPipelineSearchResponse> NativeHybridSearchAsync(
         INativeHybridSearch nativeHybrid,
         string query,
         HashSet<string>? docIdSet,
         int topK,
         float minScore,
         float? vectorWeight,
+        FluxIndex.Core.Domain.Models.LegFailureMode legFailure,
         CancellationToken ct)
     {
         // Native hybrid fuses dense vectors with the store's own keyword index (e.g. chunk_fts);
@@ -1870,9 +1886,29 @@ public sealed partial class VaultPipeline : IVaultPipeline
         // filter so both legs are scoped before fusion; the client-side projection below stays as
         // the same correctness backstop the vector path keeps. Over-fetch to survive it.
         var queryEmbedding = await _embeddingService!.GenerateQueryEmbeddingAsync(query, ct);
-        var nativeResults = await nativeHybrid.HybridSearchAsync(
-            queryEmbedding, query, topK * 2, minScore, vectorWeight, BuildDocScopeFilter(docIdSet), ct);
-        return ProjectHybrid(nativeResults, docIdSet, topK);
+        try
+        {
+            var nativeResults = await nativeHybrid.HybridSearchAsync(
+                queryEmbedding, query, topK * 2, minScore, vectorWeight, BuildDocScopeFilter(docIdSet), ct);
+            return new VaultPipelineSearchResponse(ProjectHybrid(nativeResults, docIdSet, topK), VaultSearchStrategy.Hybrid);
+        }
+        catch (Exception ex) when (legFailure == FluxIndex.Core.Domain.Models.LegFailureMode.Degrade
+            && ex is not ArgumentException
+            && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
+        {
+            // The store runs both legs in one call and does not say which failed. The vector leg on its own does: when it
+            // answers, the keyword leg was the one; when it throws, nothing is left to answer from.
+            var vectorResults = await VectorSearchAsync(queryEmbedding, docIdSet, topK, minScore, ct);
+            LogNativeHybridDegraded(_logger, ex);
+            return new VaultPipelineSearchResponse(vectorResults, VaultSearchStrategy.Hybrid)
+            {
+                Legs =
+                [
+                    new(FluxIndex.Core.Domain.Models.HybridLeg.Vector, FluxIndex.Core.Domain.Models.HybridLegStatus.Completed, vectorResults.Count),
+                    new(FluxIndex.Core.Domain.Models.HybridLeg.Keyword, FluxIndex.Core.Domain.Models.HybridLegStatus.Failed, 0) { Exception = ex }
+                ]
+            };
+        }
     }
 
     private static List<PipelineSearchResult> ProjectHybrid(
@@ -3028,6 +3064,9 @@ public sealed partial class VaultPipeline : IVaultPipeline
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Upgrade of {SourcePath}: the source file is gone, so page reads and LLM refinement stay pending")]
     private static partial void LogUpgradeSourceMissing(ILogger logger, string sourcePath);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The vector store's native hybrid search failed; answering from the vector leg alone")]
+    private static partial void LogNativeHybridDegraded(ILogger logger, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Contextual enrichment failed for {SourcePath}; indexing {ChunkCount} chunks without context")]
     private static partial void LogContextualEnrichmentFailed(ILogger logger, string sourcePath, int chunkCount, Exception exception);

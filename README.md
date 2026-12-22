@@ -771,6 +771,12 @@ requests ignore it.
 the same meaning it has for `Vector`, so one similarity-sized value works whichever of the two runs. It is never
 compared with the fused score. A chunk the keyword leg matches is fused in whatever its similarity.
 
+**When a leg fails — `VaultSearchOptions.LegFailure`.** By default (`LegFailureMode.Degrade`) the search answers from
+the other leg, and `VaultSearchResult.IsDegraded` is `true`; `Legs` says which leg failed and with which exception.
+Check it before reading a short result as "nothing matches". `LegFailureMode.Throw` fails the search instead, with
+`HybridSearchLegException` (on the `Native` leg, with the store's own exception). When no leg can answer, the search
+throws in both modes.
+
 ### Keyword-only search — `VaultSearchStrategy.Keyword`
 
 `VaultSearchOptions.SearchStrategy = VaultSearchStrategy.Keyword` runs pure BM25 through the same
@@ -797,7 +803,8 @@ var results = await vault.SearchAsync("vacation policy", new VaultSearchOptions
 The semantics are FluxIndex `SearchOptions.UseReranker`'s. Each item's `Score` is the reranker's (on its own scale —
 logits for some models, so not necessarily 0 to 1) and `RetrievalScore` keeps the strategy's score; `MinScore` filters
 on the retrieval score before reranking. `UseReranker` without a registered reranker throws
-`InvalidOperationException` rather than returning unreranked results.
+`InvalidOperationException` rather than returning unreranked results. The reranker reads whole chunks; set
+`RerankMaxContentLength` when its server rejects long input or bills by it.
 
 ### RAG security — `FluxGuard.Remote.RAG.IRAGSecurityPipeline`
 
