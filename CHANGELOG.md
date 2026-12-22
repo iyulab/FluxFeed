@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.62.0] - 2026-12-22
 
 ### Added
 - **A hybrid search says which legs answered.** `VaultSearchResult.Legs` (and `VaultPipelineSearchResponse.Legs`) reports each leg as completed, failed with its exception, or not available, and `IsDegraded` is `true` when one failed. `VaultSearchOptions.LegFailure = LegFailureMode.Throw` fails the search instead of answering from the other leg.
@@ -19,9 +19,7 @@ Releases before 0.28.0 predate this file — see the git history.
 - **Breaking: a registered `IHybridSearchService` of your own returns `HybridSearchResponse`** (FluxIndex 0.114.0). **Migration**: return `new HybridSearchResponse { Results = … }`.
 
 ### Dependencies
-- Re-pinned sibling package(s) `FileFlux` 0.72.0 -> 0.72.1, `FluxGuard.Remote` 0.28.0 -> 0.30.0, `FluxIndex.Core` 0.110.0 -> 0.111.0, `FluxIndex.Storage.SQLite` 0.110.0 -> 0.111.0.
-- Re-pinned sibling package(s) `FluxIndex.Core` 0.111.0 -> 0.112.0, `FluxIndex.Storage.SQLite` 0.111.0 -> 0.112.0.
-- Re-pinned sibling package(s) `FluxGuard.Remote` 0.30.0 -> 0.32.0, `FluxIndex.Core` 0.112.0 -> 0.113.0, `FluxIndex.Storage.SQLite` 0.112.0 -> 0.113.0.
+- Re-pinned sibling package(s) `FileFlux` 0.72.0 -> 0.72.1, `FluxGuard.Remote` 0.28.0 -> 0.32.0, `FluxIndex.Core` 0.110.0 -> 0.114.0. FluxIndex 0.114.0 changes the hybrid search interface: a consumer that also uses FluxIndex directly moves both together.
 
 ## [0.61.1] - 2026-12-10
 
