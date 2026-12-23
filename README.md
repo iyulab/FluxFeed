@@ -373,6 +373,10 @@ var folder = await vault.AddWatchedFolderAsync(
 - The folder belongs to the vault, not to the scope you added it from: every scope of the container's `IVault` sees
   and can pause, resume or remove it, and under `IVaultFactory` each tenant has its own folders. Folders are not
   persisted — add them again at start-up, then `SyncAsync` to catch up on what changed while the process was down.
+- `SyncAsync` does not remove entries of files that disappeared unless `FileVaultOptions.AutoCleanupOrphans` is on; it
+  counts them in `SyncResult.OrphansDetected`, and `CleanupOrphanedEntriesAsync` removes them on request. A watched folder
+  that cannot be read or holds no file at all — a share that is not connected, a volume that is not mounted — keeps its
+  entries either way: it is named in `SyncResult.HeldFolders` with their number, and they are not counted as orphans.
 - A rename out of a watched folder arrives as a delete, and into one as a create.
 - Without `autoMemorize` (the default) a folder is registered for `SyncAsync` / `ScanFolderAsync` and the watcher only
   raises its events (`IFileWatcherService.FileCreated` / `FileModified` / `FileDeleted` / `FileRenamed`, each with the
@@ -946,7 +950,7 @@ services.Configure<FileVaultOptions>(configuration.GetSection(FileVaultOptions.S
 | `MaxConcurrentProcessing` | `4` | Concurrent file operations. Jobs for **different** files run in parallel up to this limit; jobs for the **same** file never do (see below) |
 | `MaxInFlightPerGroup` / `QueueGroupKey` | `1` / `null` (falls back to `VaultId`) | Fair share of a shared queue — see [Queue fairness](#queue-fairness) |
 | `EnableAutoRetry` / `MaxRetryCount` / `RetryDelayMs` | `true` / `3` / `5000` | Retry policy — how many attempts and how long to wait. **Whether an attempt can help is not configurable**: a deterministic failure is never retried (see below) |
-| `AutoCleanupOrphans` | `false` | Remove entries whose source file is gone, during sync |
+| `AutoCleanupOrphans` | `false` | Remove entries whose source file is gone, during sync. Entries of a watched folder that cannot be read or holds no file are kept and reported in `SyncResult.HeldFolders` |
 | `Chunking.MaxChunkSize` / `OverlapSize` / `Strategy` | `1024` / `128` / `Intelligent` | Chunking defaults, with per-extension overrides via `Chunking.FormatStrategies` |
 | `Chunking.Language` | `null` | Chunking language; null = auto-detect |
 | `LlmRefine` | `null` | How FileFlux's LLM refinement runs at extraction, when an `ILlmRefiner` is registered (none = no LLM pass). `null` = one whole-document rewrite, after which the entry has no page spans. `new LlmRefineOptions { Scope = LlmRefineScope.Pages, SelectPages = … }` refines page by page, keeps an output only if it keeps the page's text (`MinNativeCoverage` — each word, however spaced) and numbers, and keeps the page spans; the per-page outcome arrives as extraction hints `llm_refine_pages_refined` / `_native` / `_rejected` / `_skipped`, `llm_refine_rejected` (`page:reason,…`), `llm_refine_native_reasons` (`page:no_pass_needed` — no model call — or `page:passes_failed`) and `llm_refine_pass_failures` (`page:pass:reason`, e.g. `3:RestoreSentences:truncated`), and as one Information log line per document |

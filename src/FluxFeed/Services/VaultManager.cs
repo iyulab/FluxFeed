@@ -369,6 +369,8 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         // already surfaced so the cross-location sweep after the loop does not re-detect and
         // re-queue the same orphan a second time.
         var orphansSeenInFolderScan = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unreadableFolders = new HashSet<WatchedFolder>();
+        var removals = new List<ChangeDetectionResult>();
 
         // Scan all watched folders
         var folders = _watchedFolders.Folders.ToList();
@@ -409,16 +411,9 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
                                 break;
 
                             case ChangeAction.Remove:
-                                orphansDetected++;
-                                orphansSeenInFolderScan.Add(change.FilePath);
-                                if (_options.AutoCleanupOrphans)
-                                {
-                                    await _queue.EnqueueRemoveAsync(
-                                        FilepathHasher.ComputeHash(change.FilePath),
-                                        change.FilePath, priority, _options.EffectiveQueueGroupKey, ct);
-                                    orphansQueued++;
-                                    removeCount++;
-                                }
+                                // Decided after every folder was scanned: a nested watched folder may prove unseen.
+                                if (orphansSeenInFolderScan.Add(change.FilePath))
+                                    removals.Add(change);
                                 break;
 
                             case ChangeAction.None:
@@ -448,6 +443,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             catch (Exception ex)
             {
                 LogFailedToScanFolder(_logger, ex, folder.Path);
+                unreadableFolders.Add(folder);
                 errors.Add(new SyncError
                 {
                     FilePath = folder.Path,
@@ -463,6 +459,63 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         var orphanedEntries = (await GetOrphanedEntriesAsync(ct))
             .Where(e => !orphansSeenInFolderScan.Contains(e.SourcePath))
             .ToList();
+
+        // A file missing from a folder that cannot be seen is not known to be deleted: an unmounted share or volume looks
+        // exactly like this, and removing its entries costs reading and embedding every file again. Looked at after the
+        // missing files were found, over every watched folder - paused ones too, and one that dropped since its scan.
+        var unseenFolders = removals.Count + orphanedEntries.Count == 0
+            ? []
+            : folders
+                .Select(f => (Folder: f, Reason: unreadableFolders.Contains(f) ? FolderHoldReason.NotReadable : HoldReasonOf(f)))
+                .Where(f => f.Reason is not null)
+                .Select(f => (f.Folder, Reason: f.Reason!.Value))
+                .ToList();
+        var held = new Dictionary<WatchedFolder, int>();
+        bool IsHeld(string sourcePath)
+        {
+            foreach (var (folder, _) in unseenFolders)
+            {
+                if (!IsWithinScannedFolder(sourcePath, folder.Path, folder.IsRecursive))
+                    continue;
+                held[folder] = held.GetValueOrDefault(folder) + 1;
+                return true;
+            }
+            return false;
+        }
+
+        foreach (var change in removals)
+        {
+            if (IsHeld(change.FilePath) || File.Exists(change.FilePath))
+                continue;
+
+            orphansDetected++;
+            if (!_options.AutoCleanupOrphans)
+                continue;
+
+            try
+            {
+                await _queue.EnqueueRemoveAsync(
+                    FilepathHasher.ComputeHash(change.FilePath),
+                    change.FilePath, priority, _options.EffectiveQueueGroupKey, ct);
+                orphansQueued++;
+                removeCount++;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new SyncError
+                {
+                    FilePath = change.FilePath,
+                    ErrorMessage = ex.Message,
+                    Exception = ex
+                });
+            }
+        }
+
+        orphanedEntries.RemoveAll(e => IsHeld(e.SourcePath) || File.Exists(e.SourcePath));
         foreach (var entry in orphanedEntries)
         {
             if (!_options.AutoCleanupOrphans) continue;
@@ -488,6 +541,13 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             }
         }
 
+        var heldFolders = unseenFolders
+            .Where(f => held.ContainsKey(f.Folder))
+            .Select(f => new HeldFolder(f.Folder.Path, f.Reason, held[f.Folder]))
+            .ToList();
+        foreach (var folder in heldFolders)
+            LogHeldRemovals(_logger, folder.EntryCount, folder.Path, folder.Reason);
+
         _lastSyncTime = DateTimeOffset.UtcNow;
 
         return new SyncResult
@@ -503,6 +563,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             ChangedFilesDetected = changedFilesCount,
             OrphansDetected = orphansDetected + orphanedEntries.Count,
             OrphansQueued = orphansQueued,
+            HeldFolders = heldFolders,
             StartedAt = startedAt,
             CompletedAt = DateTimeOffset.UtcNow
         };
@@ -1515,6 +1576,24 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
     }
 
     /// <summary>
+    /// Why the files missing from <paramref name="folder"/> are not known to be deleted, or null when it can be read and
+    /// holds a file.
+    /// </summary>
+    private static FolderHoldReason? HoldReasonOf(WatchedFolder folder)
+    {
+        try
+        {
+            var files = Directory.EnumerateFiles(
+                folder.Path, "*", folder.IsRecursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+            return files.Any() ? null : FolderHoldReason.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return FolderHoldReason.NotReadable;
+        }
+    }
+
+    /// <summary>
     /// Whether a (possibly now-deleted) source path falls within the folder being scanned.
     /// </summary>
     /// <remarks>
@@ -1527,10 +1606,10 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         if (string.IsNullOrEmpty(sourceDirectory))
             return false;
 
+        var normalizedFolder = Path.TrimEndingDirectorySeparator(folderFullPath);
         if (!recursive)
-            return string.Equals(sourceDirectory, folderFullPath, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(sourceDirectory, normalizedFolder, StringComparison.OrdinalIgnoreCase);
 
-        var normalizedFolder = folderFullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         return sourceDirectory.Equals(normalizedFolder, StringComparison.OrdinalIgnoreCase) ||
                IsUnderFolder(sourceDirectory, FolderPrefix(folderFullPath));
     }
@@ -1950,6 +2029,9 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "An EntryStateChanged handler failed for {Entry}; the change itself is unaffected")]
     private static partial void LogEntryStateChangedHandlerFailed(ILogger logger, Exception exception, string entry);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Kept {Count} entries of {Path} whose files were not found: the folder is {Reason}, so they are not known to be deleted")]
+    private static partial void LogHeldRemovals(ILogger logger, int count, string path, FolderHoldReason reason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to scan folder {Path}")]
     private static partial void LogFailedToScanFolder(ILogger logger, Exception exception, string path);

@@ -70,7 +70,8 @@ public sealed class FileVaultOptions
     public int WatcherBufferSize { get; set; } = 65536;
 
     /// <summary>
-    /// Automatically cleanup orphaned files during sync.
+    /// Remove entries whose source file is gone during a sync. Off by default. Entries of a watched folder that cannot be
+    /// read or holds no file are kept (<see cref="FluxFeed.Interfaces.SyncResult.HeldFolders"/>).
     /// </summary>
     public bool AutoCleanupOrphans { get; set; }
 

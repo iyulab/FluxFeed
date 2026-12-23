@@ -96,6 +96,10 @@ public interface IVault
     /// Syncs all watched folders and queues necessary memorize/refresh operations.
     /// Detects changes and queues appropriate jobs.
     /// </summary>
+    /// <remarks>
+    /// Entries whose file is gone are removed only with <see cref="Options.FileVaultOptions.AutoCleanupOrphans"/>, and never
+    /// while their watched folder cannot be read or holds no file — see <see cref="SyncResult.HeldFolders"/>.
+    /// </remarks>
     Task<SyncResult> SyncAsync(CancellationToken ct = default);
 
     /// <summary>
@@ -968,6 +972,14 @@ public sealed class SyncResult
     public int OrphansDetected { get; init; }
     public int OrphansQueued { get; init; }
 
+    /// <summary>
+    /// Watched folders whose missing files were not taken for deletions, because the folder itself could not be seen:
+    /// it could not be read, or it held no file at all. Their entries are kept and are not in
+    /// <see cref="OrphansDetected"/>. If the files are gone for good, remove them with
+    /// <see cref="IVault.CleanupOrphanedEntriesAsync"/>.
+    /// </summary>
+    public IReadOnlyList<HeldFolder> HeldFolders { get; init; } = [];
+
     // Timing
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset CompletedAt { get; init; }
@@ -975,6 +987,26 @@ public sealed class SyncResult
 
     public bool IsSuccess => ErrorCount == 0;
     public int TotalQueuedCount => MemorizeQueuedCount + RefreshQueuedCount + RemoveQueuedCount;
+}
+
+/// <summary>
+/// A watched folder whose entries a sync kept although their files were not found.
+/// </summary>
+/// <param name="Path">The watched folder.</param>
+/// <param name="Reason">Why its files could not be judged deleted.</param>
+/// <param name="EntryCount">How many entries were kept.</param>
+public sealed record HeldFolder(string Path, FolderHoldReason Reason, int EntryCount);
+
+/// <summary>
+/// Why a sync did not take the missing files of a folder for deletions.
+/// </summary>
+public enum FolderHoldReason
+{
+    /// <summary>The folder does not exist or could not be read, e.g. a share that is not connected.</summary>
+    NotReadable = 0,
+
+    /// <summary>The folder is there and holds no file, e.g. the mount point of a volume that is not mounted.</summary>
+    Empty = 1,
 }
 
 /// <summary>

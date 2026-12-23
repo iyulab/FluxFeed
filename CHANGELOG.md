@@ -6,6 +6,14 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [Unreleased]
+
+### Added
+- **`SyncResult.HeldFolders`** names each watched folder whose entries a sync kept because the folder could not be read or held no file, with the reason and the number of entries.
+
+### Fixed
+- **Breaking: with `AutoCleanupOrphans`, a sync no longer removes every entry of a watched folder that is not there.** A share that was not connected, or the empty mount point of a volume that was not mounted, queued the removal of all its entries, which then had to be extracted and embedded again. Such entries no longer count in `OrphansDetected` either, with or without the option. **Migration**: after emptying a watched folder on purpose, call `CleanupOrphanedEntriesAsync` (or remove the folder from the watch list).
+
 ## [0.62.1] - 2026-12-23
 
 ### Dependencies
