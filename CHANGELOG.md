@@ -6,6 +6,11 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [0.62.1] - 2026-12-23
+
+### Dependencies
+- Re-pinned sibling package(s) `FileFlux` 0.72.1 -> 0.73.0, `FluxIndex.Core` 0.114.0 -> 0.115.0, `FluxIndex.Storage.SQLite` 0.114.0 -> 0.115.0. No source changes.
+
 ## [0.62.0] - 2026-12-22
 
 ### Added
