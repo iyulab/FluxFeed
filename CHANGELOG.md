@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.63.0] - 2026-12-23
 
 ### Added
 - **`SyncResult.HeldFolders`** names each watched folder whose entries a sync kept because the folder could not be read or held no file, with the reason and the number of entries.
