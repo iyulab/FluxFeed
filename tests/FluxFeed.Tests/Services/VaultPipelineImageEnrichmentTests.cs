@@ -3,6 +3,7 @@ using FluxIndex.Core.Application.Interfaces;
 using FluxIndex.Core.Domain.Entities;
 using FluxIndex.Core.Domain.ValueObjects;
 using FluxFeed.Domain.Entities;
+using FluxFeed.Domain.Enums;
 using FluxFeed.Interfaces;
 using FluxFeed.Options;
 using FluxFeed.Services;
@@ -125,7 +126,8 @@ public class VaultPipelineImageEnrichmentTests : IDisposable
 
     private VaultPipeline CreatePipeline(
         ExtractionResult extraction, IVaultImageEnricher? enricher, int? maxImageEnrichmentAttempts = null,
-        IReadOnlyList<string>? enricherContentTypes = null) => new(
+        IReadOnlyList<string>? enricherContentTypes = null, Func<VaultImage, bool>? select = null, bool defer = false,
+        IExtractor? extractor = null) => new(
         _git,
         new ContentHasher(),
         _storage,
@@ -134,9 +136,11 @@ public class VaultPipelineImageEnrichmentTests : IDisposable
         {
             VaultBasePath = _vaultDir,
             MaxImageEnrichmentAttempts = maxImageEnrichmentAttempts ?? new FileVaultOptions().MaxImageEnrichmentAttempts,
-            ImageEnrichmentContentTypes = enricherContentTypes
+            ImageEnrichmentContentTypes = enricherContentTypes,
+            SelectImagesForEnrichment = select,
+            DeferEnrichment = defer
         }),
-        extractor: new StubExtractor(extraction),
+        extractor: extractor ?? new StubExtractor(extraction),
         vectorStore: _vectorStore,
         embeddingService: CreateEmbeddingService(),
         imageEnricher: enricher);
@@ -158,6 +162,84 @@ public class VaultPipelineImageEnrichmentTests : IDisposable
     };
 
     // === Tests ===
+
+    private static ImageArtifact Sized(string id, int width, int height, string contentType = "image/png") => new()
+    {
+        Id = id, Data = [1, 2, 3, 4], ContentType = contentType, Width = width, Height = height
+    };
+
+    [Fact]
+    public async Task AnImageTheSelectionRejects_IsNeitherOfferedNorFailedNorPending_AndTheManifestSaysSo()
+    {
+        var entry = CreateEntry("selection.pdf");
+        var enricher = new RecordingEnricher(_ => "A chart.");
+        List<VaultImage> asked = [];
+        var pipeline = CreatePipeline(
+            new ExtractionResult { Content = "Body text.", Images = [Sized("chart", 800, 600), Sized("logo", 40, 40, "image/x-emf")] },
+            enricher, enricherContentTypes: ["image/png"], select: image => { asked.Add(image); return image.Width >= 200; });
+
+        await pipeline.MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        enricher.Calls.Should().Equal("chart");
+        asked.Should().OnlyContain(i => i.Size == 4);
+        var manifest = await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken);
+        var logo = manifest.Single(i => i.Id == "logo");
+        logo.NotSelected.Should().BeTrue();
+        logo.LastEnrichmentFailure.Should().BeNull("an image left out on purpose is not a failure, whatever its type");
+        (logo.Width, logo.Height).Should().Be((40, 40));
+        manifest.Single(i => i.Id == "chart").NotSelected.Should().BeFalse();
+        (await File.ReadAllTextAsync(entry.ImagesManifestPath, TestContext.Current.CancellationToken))
+            .Split("notSelected", StringSplitOptions.None).Should().HaveCount(2, "only the rejected image carries the mark");
+    }
+
+    [Fact]
+    public async Task AWiderSelection_OffersWhatAnEarlierOneRejected_AndKeepsTheDescriptions()
+    {
+        var entry = CreateEntry("widened.pdf");
+        var extraction = new ExtractionResult { Content = "Body text.", Images = [Sized("chart", 800, 600), Sized("icon", 40, 40)] };
+        await CreatePipeline(extraction, new RecordingEnricher(_ => "First."), select: i => i.Width >= 200)
+            .MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        var second = new RecordingEnricher(_ => "Second.");
+        await CreatePipeline(extraction, second, select: i => i.Width < 200).RefreshAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        second.Calls.Should().Equal("icon");
+        var manifest = await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken);
+        manifest.Single(i => i.Id == "chart").Description.Should().Be("First.", "a narrower selection does not take a description away");
+        manifest.Should().OnlyContain(i => !i.NotSelected);
+    }
+
+    [Fact]
+    public async Task ADeferringVault_IsNotLeftPending_ByImagesTheSelectionRejects()
+    {
+        var entry = CreateEntry("deferred-selection.pdf");
+        var pipeline = CreatePipeline(
+            new ExtractionResult { Content = "Body text.", Images = [Sized("logo", 40, 40)] },
+            new RecordingEnricher(_ => "Never."), select: i => i.Width >= 200, defer: true);
+
+        await pipeline.MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        entry.PendingEnrichment.Should().NotHaveFlag(EnrichmentStages.ImageDescriptions);
+        (await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken)).Single().NotSelected
+            .Should().BeTrue("the record says why the image has no description");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheExtractorDescribesImages_OnlyWhenTheVaultHasNoEnricherOfItsOwn(bool enricher)
+    {
+        var entry = CreateEntry($"once-{enricher}.pdf");
+        var extractor = Substitute.For<IExtractor>();
+        extractor.ExtractAsync(Arg.Any<string>(), Arg.Any<ExtractionSettings?>(), Arg.Any<CancellationToken>())
+            .Returns(new ExtractionResult { Content = "Body text." });
+
+        await CreatePipeline(new ExtractionResult(), enricher ? new RecordingEnricher(_ => "x") : null, extractor: extractor)
+            .MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        await extractor.Received(1).ExtractAsync(
+            Arg.Any<string>(), Arg.Is<ExtractionSettings?>(s => s!.DescribeImages == !enricher), Arg.Any<CancellationToken>());
+    }
 
     [Fact]
     public async Task MemorizeAsync_ImageOnlyDocument_IndexesDescriptionsAsChunks()

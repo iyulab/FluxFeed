@@ -695,6 +695,23 @@ If your enricher reads only some image types (a vision model: PNG, JPEG, WebP), 
 `FileVaultOptions.ImageEnrichmentContentTypes`: an image of any other type (TIFF, JPEG XR, EMF/WMF, SVG, BMP) is then not
 offered to it and is recorded as a permanent failure with the reason `unsupported_content_type:<type>`.
 
+To leave out images that are not worth a call (logos, rules, icons), select the ones that are:
+
+```csharp
+using FluxFeed.Options;
+
+services.Configure<FileVaultOptions>(options =>
+    options.SelectImagesForEnrichment = image => image.IsRenderedPage || (image.Width >= 200 && image.Height >= 100));
+```
+
+A rejected image is `VaultImage.NotSelected` in the manifest — neither pending nor failed. The selection is asked again on
+every run for images without a description, so widening it offers the earlier rejects; narrowing it keeps descriptions
+already stored. `Width` / `Height` are 0 when the size is not known (a format that is neither PNG nor reported by the
+reader), so decide what a 0 means for you.
+
+With an `IVaultImageEnricher` registered, the vault alone describes images: FileFlux's own `IImageToTextService`, if
+registered, still reads pages (`PageReading`) but does not write image descriptions into the text as well.
+
 Read back what the enricher wrote — or why an image is still pending — with
 `GetImageManifestAsync(filePath)`. Each `VaultImage` carries its `Description` when one has been
 persisted, or `LastEnrichmentFailure` (reason, attempt count, whether it is now permanent) while none
@@ -954,7 +971,8 @@ services.Configure<FileVaultOptions>(configuration.GetSection(FileVaultOptions.S
 | `Chunking.MaxChunkSize` / `OverlapSize` / `Strategy` | `1024` / `128` / `Intelligent` | Chunking defaults, with per-extension overrides via `Chunking.FormatStrategies` |
 | `Chunking.Language` | `null` | Chunking language; null = auto-detect |
 | `LlmRefine` | `null` | How FileFlux's LLM refinement runs at extraction, when an `ILlmRefiner` is registered (none = no LLM pass). `null` = one whole-document rewrite, after which the entry has no page spans. `new LlmRefineOptions { Scope = LlmRefineScope.Pages, SelectPages = … }` refines page by page, keeps an output only if it keeps the page's text (`MinNativeCoverage` — each word, however spaced) and numbers, and keeps the page spans; the per-page outcome arrives as extraction hints `llm_refine_pages_refined` / `_native` / `_rejected` / `_skipped`, `llm_refine_rejected` (`page:reason,…`), `llm_refine_native_reasons` (`page:no_pass_needed` — no model call — or `page:passes_failed`) and `llm_refine_pass_failures` (`page:pass:reason`, e.g. `3:RestoreSentences:truncated`), and as one Information log line per document |
-| `PageReading` | `null` | Which PDF pages FileFlux renders and reads through its registered `IImageToTextService` at extraction (`new PageReadingOptions { SelectPages = q => !q.HasTextLayer && q.ImageCoverage > 0.5 }` for scans). A read replaces a page's text only where the page could not be read, never from an incomplete render; outcomes arrive as extraction hints `page_reads` / `page_reads_replaced`. An image on a page read this way (`VaultImage.ReadAsPage`, a scan) is stored but not offered to the image enricher. Changing it does not re-extract stored entries — refresh with re-extraction |
+| `PageReading` | `null` | Which PDF pages FileFlux renders and reads through its registered `IImageToTextService` at extraction (`new PageReadingOptions { SelectPages = q => !q.HasTextLayer && q.ImageCoverage > 0.5 }` for scans). A read replaces a page's text only where the page could not be read, never from an incomplete render; outcomes arrive as extraction hints: the counts `page_reads` / `page_reads_replaced`, and the pages behind them as ranges — `page_reads_replaced_pages` (`1-3,7`), `page_reads_kept_pages` / `_failed_pages` / `_skipped_pages` by reason (`low_coverage:9;render_gaps:4-5`). Independently of this option, `pages_without_text` and `pages_with_lost_text` name the pages whose text is missing or incomplete. A chunk that covers a page read this way carries `pages_read_from_image` (`"3-5"`, `VaultPipeline.PagesReadFromImageMetadataKey`), so an answer can say its source is a model's reading; a whole-document `LlmRefine` drops the page positions and with them this mark. An image on a page read this way (`VaultImage.ReadAsPage`, a scan) is stored but not offered to the image enricher. Changing it does not re-extract stored entries — refresh with re-extraction |
+| `PageRendering` | `null` | Which PDF pages FileFlux adds to the entry's images as a picture of the whole page at extraction (`new PageRenderingOptions { SelectPages = q => q.FillOperators > 20 }` for pages with filled shapes; lines that are only stroked are not counted). A chart or diagram drawn with lines and shapes keeps only its labels in the text; the page keeps its text and its picture (`VaultImage.IsRenderedPage`, with its page number) is offered to the image enricher like any other image. Changing it does not re-extract stored entries — refresh with re-extraction |
 | `SlideRendering` | `null` | Which presentation slides (`.pptx`) FileFlux renders as images at extraction (`new SlideRenderingOptions { SelectSlides = SlideRenderingOptions.DrawnSlides }` for slides drawn with connectors, charts/SmartArt or several shapes). A slide drawn as a diagram keeps only its labels in the text; the rendered slide joins the entry's images with its slide number (`VaultImage.PageNumber`) and is offered to the image enricher like any other image. Fonts are the host's (or `FontDirectories`) — install CJK fonts in a container that indexes Korean decks. Changing it does not re-extract stored entries — refresh with re-extraction |
 | `AdditionalTextExtensions` | empty | Extra extensions (lowercase, leading dot, e.g. `.myext`) read as plain text by the fallback extraction used when no `IExtractor` is registered (e.g. `AddFileVault` without FileFlux) |
 | `DefaultIncludePatterns` / `DefaultExcludePatterns` | common document / temp-file globs | See [File selection patterns](#file-selection-patterns) |

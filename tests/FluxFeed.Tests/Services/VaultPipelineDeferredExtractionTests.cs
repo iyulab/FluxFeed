@@ -38,6 +38,7 @@ public sealed class VaultPipelineDeferredExtractionTests : IDisposable
 
     private static readonly PageReadingOptions PageReading = new() { SelectPages = q => !q.HasTextLayer };
     private static readonly FileFlux.Core.SlideRenderingOptions SlideRendering = new() { SelectSlides = FileFlux.Core.SlideRenderingOptions.DrawnSlides };
+    private static readonly FileFlux.Core.PageRenderingOptions PageRendering = new() { SelectPages = q => q.FillOperators > 20 };
     private static readonly LlmRefineOptions LlmRefine = new() { Scope = LlmRefineScope.Pages };
 
     public VaultPipelineDeferredExtractionTests()
@@ -84,6 +85,7 @@ public sealed class VaultPipelineDeferredExtractionTests : IDisposable
         extractor.Settings.Should().ContainSingle();
         extractor.Settings[0].PageReading.Should().BeNull();
         extractor.Settings[0].SkipLlmRefine.Should().BeTrue();
+        extractor.Settings[0].PageRendering.Should().BeSameAs(PageRendering, "rendering calls no model, so it is not deferred");
         entry.PendingEnrichment.Should().Be(EnrichmentStages.PageReads | EnrichmentStages.LlmRefinement);
         _chunks.Should().Contain(c => c.Content.Contains("Native text", StringComparison.Ordinal), "the entry is searchable before the upgrade");
     }
@@ -99,6 +101,7 @@ public sealed class VaultPipelineDeferredExtractionTests : IDisposable
         extractor.Settings.Should().ContainSingle();
         extractor.Settings[0].PageReading.Should().BeSameAs(PageReading);
         extractor.Settings[0].SlideRendering.Should().BeSameAs(SlideRendering);
+        extractor.Settings[0].PageRendering.Should().BeSameAs(PageRendering);
         extractor.Settings[0].SkipLlmRefine.Should().BeFalse();
         entry.PendingEnrichment.Should().Be(EnrichmentStages.None);
     }
@@ -162,7 +165,7 @@ public sealed class VaultPipelineDeferredExtractionTests : IDisposable
         NullLogger<VaultPipeline>.Instance,
         options: MsOptions.Create(new FileVaultOptions
         {
-            VaultBasePath = _vaultDir, DeferEnrichment = defer, PageReading = PageReading, LlmRefine = LlmRefine, SlideRendering = SlideRendering,
+            VaultBasePath = _vaultDir, DeferEnrichment = defer, PageReading = PageReading, LlmRefine = LlmRefine, SlideRendering = SlideRendering, PageRendering = PageRendering,
         }),
         extractor: extractor,
         vectorStore: _vectorStore,

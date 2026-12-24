@@ -8,7 +8,22 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ## [Unreleased]
 
+### Added
+- **`FileVaultOptions.SelectImagesForEnrichment`** chooses which images the image enricher is called for. A rejected image is `VaultImage.NotSelected`: neither pending nor failed. `VaultImage` gains `Width`, `Height`, `Size` and `IsRenderedPage` to decide on.
+- **`FileVaultOptions.PageRendering`** adds selected PDF pages to the entry's images as a picture of the whole page, so a chart drawn with lines and shapes can be described and found.
+- **Chunks say when their text was read from a picture of the page**: `pages_read_from_image` names those pages (`"3-5"`).
+- **Extraction hints name the pages, not only their number**: `page_reads_replaced_pages`, `page_reads_kept_pages` / `_failed_pages` / `_skipped_pages` by reason, `pages_with_lost_text`, and FileFlux's `pages_without_text`.
+
+### Changed
+- **Breaking: with an `IVaultImageEnricher` registered, the extractor no longer describes images too.** With FileFlux's `IImageToTextService` also registered, every image was described twice: in the text and as its own chunk. **Migration**: none to keep the description chunks; to have the descriptions in the text instead, do not register an `IVaultImageEnricher`. Stored entries change when they are extracted again.
+- **Breaking: `IVaultStorageService` gains `SetImagesNotSelectedAsync`.** **Migration**: an implementation of your own records the given image ids as not selected and unmarks the others.
+- **Breaking (FileFlux 0.74.0): hidden Office content is left out of the text, and a workbook's value merged over several rows is repeated on each of them.** Entries change when they are extracted again. FileFlux's changelog lists the options that restore the old output; the vault uses the defaults.
+
+### Fixed
+- **TIFF, JPEG 2000, EMF, WMF and JPEG XR images are stored with their own file extension** instead of `.bin`. A re-extraction keeps their descriptions.
+
 ### Dependencies
+- Re-pinned sibling package(s) `FileFlux` 0.73.0 -> 0.74.0.
 - Re-pinned sibling package(s) `FluxIndex.Core` 0.115.0 -> 0.116.0, `FluxIndex.Storage.SQLite` 0.115.0 -> 0.116.0.
 
 ## [0.63.0] - 2026-12-23

@@ -555,7 +555,28 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// <summary>Whether the entry has images an upgrade would still offer to a registered image enricher.</summary>
     private async Task<bool> HasPendingImagesAsync(VaultEntry entry, CancellationToken ct) =>
         _imageEnricher != null
-        && (await _storage.GetImageManifestAsync(entry, ct)).Any(i => !i.IsDescribed && !i.ReadAsPage && i.LastEnrichmentFailure?.IsPermanent != true);
+        && (await SelectPendingImagesAsync(entry, await _storage.GetImageManifestAsync(entry, ct), ct)).Count > 0;
+
+    /// <summary>
+    /// The images still to be offered to the enricher: not described, not on a page read as a page (its content is in the
+    /// text already), not permanently failed, and wanted by <see cref="FileVaultOptions.SelectImagesForEnrichment"/>. The
+    /// ones the selection rejects are recorded as not selected, so the manifest tells them from images still waiting.
+    /// </summary>
+    private async Task<List<VaultImage>> SelectPendingImagesAsync(VaultEntry entry, IReadOnlyList<VaultImage> images, CancellationToken ct)
+    {
+        var pending = images.Where(i => !i.IsDescribed && !i.ReadAsPage && i.LastEnrichmentFailure?.IsPermanent != true).ToList();
+        var rejected = new HashSet<string>(StringComparer.Ordinal);
+        if (_options.SelectImagesForEnrichment is { } select)
+        {
+            foreach (var image in pending.Where(i => !select(i)))
+                rejected.Add(image.Id);
+            pending.RemoveAll(i => rejected.Contains(i.Id));
+        }
+
+        if (images.Any(i => i.NotSelected != rejected.Contains(i.Id)))
+            await _storage.SetImagesNotSelectedAsync(entry, rejected, ct);
+        return pending;
+    }
 
     /// <summary>The stages that belong to extraction: set by <see cref="ExtractAsync(VaultEntry, bool, CancellationToken)"/>, kept until an extraction runs them.</summary>
     private const EnrichmentStages ExtractionStages = EnrichmentStages.PageReads | EnrichmentStages.LlmRefinement;
@@ -601,7 +622,11 @@ public sealed partial class VaultPipeline : IVaultPipeline
         {
             LlmRefine = _options.LlmRefine,
             PageReading = (deferred & EnrichmentStages.PageReads) != 0 ? null : _options.PageReading,
+            PageRendering = _options.PageRendering,
             SlideRendering = _options.SlideRendering,
+            // The vault's own enricher describes the images, each as its own chunk: described by the extractor too, the
+            // same picture would be paid for twice and answer twice.
+            DescribeImages = _imageEnricher is null,
             SkipLlmRefine = (deferred & EnrichmentStages.LlmRefinement) != 0,
         };
 
@@ -710,8 +735,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         // will never succeed, and re-offering it every scan wastes the enricher's backing resource
         // (e.g. a shared vision API) on a call already known to be pointless.
         var skippedPermanent = images.Count(i => !i.IsDescribed && i.LastEnrichmentFailure?.IsPermanent == true);
-        // An image on a page read as a page is already in the text: describing it would repeat that page.
-        var pending = images.Where(i => !i.IsDescribed && !i.ReadAsPage && i.LastEnrichmentFailure?.IsPermanent != true).ToList();
+        var pending = await SelectPendingImagesAsync(entry, images, ct);
         if (skippedPermanent > 0)
             LogSkippingPermanentlyFailedImages(_logger, skippedPermanent, entry.SourcePath);
         if (pending.Count == 0)
@@ -926,6 +950,13 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// </summary>
     public const string ChunkKindMetadataKey = "chunk_kind";
 
+    /// <summary>
+    /// Metadata key present on a text chunk that covers a page whose text a model read from a picture of the page
+    /// (<see cref="FileVaultOptions.PageReading"/>): those pages, as ranges (<c>"3-5,9"</c>). Absent when the chunk's text
+    /// is all the document's own.
+    /// </summary>
+    public const string PagesReadFromImageMetadataKey = "pages_read_from_image";
+
     /// <summary>Metadata key holding where, in seconds from the start of a recording, a text chunk begins.</summary>
     public const string StartSecondsMetadataKey = "ff_start_seconds";
 
@@ -935,7 +966,8 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// <summary>
     /// Projects a chunk's source location onto metadata a consumer can read from a search hit (a page, a time).
     /// </summary>
-    internal static IReadOnlyDictionary<string, object>? LocationMetadata(ContentLocation? location)
+    internal static IReadOnlyDictionary<string, object>? LocationMetadata(
+        ContentLocation? location, IReadOnlyCollection<int>? pagesReadFromImage = null)
     {
         if (location is null || location.IsEmpty)
             return null;
@@ -948,6 +980,12 @@ public sealed partial class VaultPipeline : IVaultPipeline
         }
         if (location.EndPage is { } endPage)
             metadata[EndPageMetadataKey] = endPage;
+        if (pagesReadFromImage is { Count: > 0 } && (location.StartPage ?? location.EndPage) is { } first)
+        {
+            var last = location.EndPage ?? first;
+            if (PageRanges.Format(pagesReadFromImage.Where(p => p >= first && p <= last)) is { } read)
+                metadata[PagesReadFromImageMetadataKey] = read;
+        }
         if (location.StartTime is { } startTime)
             metadata[StartSecondsMetadataKey] = startTime.TotalSeconds;
         if (location.EndTime is { } endTime)
@@ -961,9 +999,10 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// A text chunk's metadata: its source location, and for a piece of a table the table keys
     /// (<see cref="TableChunkKind"/>).
     /// </summary>
-    internal static IReadOnlyDictionary<string, object>? TextChunkMetadata(ContentChunk chunk, IReadOnlyList<TableArtifact>? tables)
+    internal static IReadOnlyDictionary<string, object>? TextChunkMetadata(
+        ContentChunk chunk, IReadOnlyList<TableArtifact>? tables, IReadOnlyCollection<int>? pagesReadFromImage = null)
     {
-        var location = LocationMetadata(chunk.Location);
+        var location = LocationMetadata(chunk.Location, pagesReadFromImage);
         if (chunk.Table is not { } piece)
             return location;
 
@@ -2084,7 +2123,8 @@ public sealed partial class VaultPipeline : IVaultPipeline
         var storedTables = chunks.Any(c => c.Table is not null) ? await _storage.GetTablesAsync(entry, ct) : [];
         var tablesInChunks = chunks.Where(c => c.Table is not null).Select(c => c.Table!.TableIndex).Distinct().Count();
         var tables = storedTables.Count > 0 && storedTables.Count == tablesInChunks ? storedTables : null;
-        var textChunks = chunks.Select((c, i) => new VaultChunk(textIds[i], c.Text, TextChunkMetadata(c, tables))).ToList();
+        var pagesReadFromImage = spans?.Where(s => s.ReadFromImage && s.Page is not null).Select(s => s.Page!.Value).ToHashSet();
+        var textChunks = chunks.Select((c, i) => new VaultChunk(textIds[i], c.Text, TextChunkMetadata(c, tables, pagesReadFromImage))).ToList();
 
         // What this document's rows hold now, by id: a stored context can be reused and a row identical to its
         // replacement need not be embedded again. A resumed run also reads here which rows the cut run really committed.
@@ -3120,6 +3160,16 @@ public sealed record ExtractionSettings
 
     /// <summary><see cref="Options.FileVaultOptions.SlideRendering"/>.</summary>
     public FileFlux.Core.SlideRenderingOptions? SlideRendering { get; init; }
+
+    /// <summary><see cref="Options.FileVaultOptions.PageRendering"/>.</summary>
+    public FileFlux.Core.PageRenderingOptions? PageRendering { get; init; }
+
+    /// <summary>
+    /// Whether the extractor may describe the document's images in the text itself, with an image-to-text service of its
+    /// own (FileFlux <c>ExtractOptions.DescribeImages</c>). The vault asks for false when an
+    /// <see cref="IVaultImageEnricher"/> is registered: that describes them, each as its own chunk. Default true.
+    /// </summary>
+    public bool DescribeImages { get; init; } = true;
 
     /// <summary>
     /// Run no LLM refinement at all, whatever <see cref="LlmRefine"/> says — the vault defers it

@@ -46,7 +46,13 @@ public sealed partial class FileFluxExtractor : IExtractor
             // exactly that text. A whole-document LLM rewrite changes the text, so its spans no longer apply and are not
             // kept; a page-scoped refinement re-expresses them over its text, so they are.
             // Extraction first, with the vault's extraction options: refine would otherwise extract on its own, with none.
-            await processor.ExtractAsync(new ExtractOptions { PageReading = settings?.PageReading, SlideRendering = settings?.SlideRendering }, ct);
+            await processor.ExtractAsync(new ExtractOptions
+            {
+                PageReading = settings?.PageReading,
+                PageRendering = settings?.PageRendering,
+                SlideRendering = settings?.SlideRendering,
+                DescribeImages = settings?.DescribeImages ?? true,
+            }, ct);
             await processor.RefineAsync(cancellationToken: ct);
             if (settings?.SkipLlmRefine != true)
             {
@@ -59,8 +65,15 @@ public sealed partial class FileFluxExtractor : IExtractor
             var useLlm = !string.IsNullOrEmpty(llmText) && llmText != refinedText;
             var content = useLlm ? llmText! : refinedText;
             var sourceSpans = useLlm ? result.LlmRefined!.Spans : result.Refined?.Spans;
+            var readPages = ReplacedPages(result.Raw);
             var spans = sourceSpans is { Count: > 0 }
-                ? sourceSpans.Select(s => new ContentSpan(s.Start, s.End) { Page = s.Page, StartTime = s.StartTime, EndTime = s.EndTime }).ToList()
+                ? sourceSpans.Select(s => new ContentSpan(s.Start, s.End)
+                {
+                    Page = s.Page,
+                    StartTime = s.StartTime,
+                    EndTime = s.EndTime,
+                    ReadFromImage = s.Page is { } page && readPages.Contains(page),
+                }).ToList()
                 : null;
 
             // Extract images from RawContent if available
@@ -68,7 +81,7 @@ public sealed partial class FileFluxExtractor : IExtractor
 
             var tables = result.Raw?.Tables is { Count: > 0 } rawTables ? ToTableArtifacts(rawTables) : null;
 
-            var hints = WithPageRefinement(ProjectScalarHints(result.Raw?.Hints), result.LlmRefined?.Pages);
+            var hints = WithPageRefinement(WithPageOutcomes(ProjectScalarHints(result.Raw?.Hints), result.Raw), result.LlmRefined?.Pages);
             var warnings = result.Raw?.Warnings is { Count: > 0 } w ? w.ToArray() : null;
 
             LogExtracted(_logger, content.Length, images?.Count ?? 0, sourcePath);
@@ -122,6 +135,7 @@ public sealed partial class FileFluxExtractor : IExtractor
                 continue;
 
             images ??= [];
+            var (width, height) = PixelSize(img);
             images.Add(new ImageArtifact
             {
                 Id = !string.IsNullOrEmpty(img.Id) ? img.Id : $"img_{idx:D3}",
@@ -140,12 +154,39 @@ public sealed partial class FileFluxExtractor : IExtractor
                 PageNumber = img.PageNumber,
                 // Every page that shows it (a picture reused across slides); FileFlux answers [PageNumber] for one page.
                 PageNumbers = img.PageNumbers.ToArray(),
-                ReadAsPage = img.ReadAsPage
+                ReadAsPage = img.ReadAsPage,
+                IsRenderedPage = img.RenderedPage is not null,
+                Width = width,
+                Height = height,
             });
         }
 
         return images;
     }
+
+    /// <summary>The image's size in pixels, from what the reader reported or a PNG's own header; zeros when neither says.</summary>
+    private static (int Width, int Height) PixelSize(FileFlux.Core.ImageInfo image)
+    {
+        if (image.RenderedPage is { } rendered)
+            return (rendered.Width, rendered.Height);
+        if (image.Properties.TryGetValue("width", out var w) && w is int width and > 0
+            && image.Properties.TryGetValue("height", out var h) && h is int height and > 0)
+            return (width, height);
+
+        // PNG: an 8-byte signature, then the IHDR chunk (length, type), whose data starts with width and height.
+        ReadOnlySpan<byte> data = image.Data;
+        if (data.Length >= 24 && data.StartsWith(PngSignature) && data[12..16].SequenceEqual("IHDR"u8))
+        {
+            var pngWidth = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data[16..]);
+            var pngHeight = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data[20..]);
+            if (pngWidth > 0 && pngHeight > 0)
+                return (pngWidth, pngHeight);
+        }
+
+        return (0, 0);
+    }
+
+    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
     /// <summary>
     /// FileFlux's tables as vault table artifacts, ids from their document position. The reader's tables are the ones
@@ -167,6 +208,54 @@ public sealed partial class FileFluxExtractor : IExtractor
             DetectionMethod = table.DetectionMethod.ToString(),
             MergedCells = table.MergedCells.Select(m => new TableCellSpan(m.StartRow, m.EndRow, m.StartCol, m.EndCol)).ToList(),
         }).ToList();
+
+    /// <summary>The pages whose text a read of the rendered page replaced.</summary>
+    private static HashSet<int> ReplacedPages(RawContent? raw) =>
+        raw?.PageReads.Where(r => r.Outcome == PageReadOutcome.Replaced).Select(r => r.Page).ToHashSet() ?? [];
+
+    /// <summary>
+    /// Names the pages behind the extraction's counts, as page ranges (<c>1-3,7</c>): the pages whose text a read replaced
+    /// (<c>page_reads_replaced_pages</c>); the ones a read left as they were, failed on or skipped, by reason
+    /// (<c>page_reads_kept_pages</c>, <c>_failed_pages</c>, <c>_skipped_pages</c>, as <c>reason:ranges;reason:ranges</c>);
+    /// and the ones that lost part of their own text and were not replaced (<c>pages_with_lost_text</c>). A hint is present
+    /// only when it names a page.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string>? WithPageOutcomes(IReadOnlyDictionary<string, string>? hints, RawContent? raw)
+    {
+        if (raw is null)
+            return hints;
+
+        var replaced = ReplacedPages(raw);
+        var added = new Dictionary<string, string>();
+        if (PageRanges.Format(replaced) is { } replacedRanges)
+            added["page_reads_replaced_pages"] = replacedRanges;
+        AddByReason("page_reads_kept_pages", PageReadOutcome.Kept);
+        AddByReason("page_reads_failed_pages", PageReadOutcome.Failed);
+        AddByReason("page_reads_skipped_pages", PageReadOutcome.Skipped);
+        var lost = raw.Quality.Pages
+            .Where(q => (q.SuppressedTextRuns > 0 || q.UndecodableContentStreams > 0 || q.ReplacementCharacters > 0) && !replaced.Contains(q.Page))
+            .Select(q => q.Page);
+        if (PageRanges.Format(lost) is { } lostRanges)
+            added["pages_with_lost_text"] = lostRanges;
+
+        if (added.Count == 0)
+            return hints;
+        var merged = hints is null ? [] : new Dictionary<string, string>(hints);
+        foreach (var (key, value) in added)
+            merged[key] = value;
+        return merged;
+
+        void AddByReason(string key, PageReadOutcome outcome)
+        {
+            var groups = raw.PageReads.Where(r => r.Outcome == outcome)
+                .GroupBy(r => r.Reason ?? "unknown", StringComparer.Ordinal)
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => $"{g.Key}:{PageRanges.Format(g.Select(r => r.Page))}")
+                .ToList();
+            if (groups.Count > 0)
+                added[key] = string.Join(";", groups);
+        }
+    }
 
     #region LoggerMessage Definitions
 

@@ -227,6 +227,22 @@ public class VaultStorageServiceImageTests : IDisposable
     }
 
     [Fact]
+    public async Task StoreImagesAsync_ReExtractionThatNamesTheTypeBetter_KeepsTheDescription_UnderTheNewExtension()
+    {
+        var entry = VaultEntry.Create(CreateDocument("scan.txt", "x"), _vaultDir);
+        await _storage.InitializeEntryAsync(entry, TestContext.Current.CancellationToken);
+        await _storage.StoreImagesAsync(entry, [new ImageArtifact { Id = "img_000", Data = [1, 2, 3], ContentType = "application/octet-stream" }], TestContext.Current.CancellationToken);
+        await _storage.SetImageDescriptionAsync(entry, "img_000", "a stamp", TestContext.Current.CancellationToken);
+
+        await _storage.StoreImagesAsync(entry, [new ImageArtifact { Id = "img_000", Data = [1, 2, 3], ContentType = "image/jp2" }], TestContext.Current.CancellationToken);
+
+        var image = (await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken)).Should().ContainSingle().Subject;
+        image.FileName.Should().Be("img_000.jp2");
+        image.Description.Should().Be("a stamp");
+        Directory.GetFiles(entry.ImagesPath, "*.bin").Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task StoreImagesAsync_ImageContentChanged_DropsTheStaleDescription()
     {
         // Same id, different picture (the source document was edited) — the old description is now

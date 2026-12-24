@@ -115,6 +115,13 @@ public interface IVaultStorageService
         CancellationToken ct = default);
 
     /// <summary>
+    /// Records which images the vault's selection leaves out (<see cref="VaultImage.NotSelected"/>): exactly the images
+    /// in <paramref name="imageIds"/> are marked, every other image of the entry is unmarked. Nothing is written when the
+    /// manifest already says so, or when the entry has none.
+    /// </summary>
+    Task SetImagesNotSelectedAsync(VaultEntry entry, IReadOnlyCollection<string> imageIds, CancellationToken ct = default);
+
+    /// <summary>
     /// Gets all text content from vault/ directory (refined.md + append-text.md + qa.md).
     /// </summary>
     Task<VaultTextContent> GetAllVaultContentAsync(VaultEntry entry, CancellationToken ct = default);
@@ -253,7 +260,13 @@ public sealed class ImageArtifact
     /// </summary>
     public bool ReadAsPage { get; init; }
 
+    /// <summary>The image is a picture of a whole page or slide the extractor rendered, not one the document embeds.</summary>
+    public bool IsRenderedPage { get; init; }
+
+    /// <summary>Width in pixels; 0 when the reader does not report it and the bytes do not say.</summary>
     public int Width { get; init; }
+
+    /// <summary>Height in pixels; 0 when the reader does not report it and the bytes do not say.</summary>
     public int Height { get; init; }
 }
 
@@ -359,6 +372,28 @@ public sealed class VaultImage
     /// </summary>
     public bool ReadAsPage { get; init; }
 
+    /// <summary>
+    /// The image is a picture of a whole page or slide the extractor rendered
+    /// (<see cref="Options.FileVaultOptions.PageRendering"/>, <see cref="Options.FileVaultOptions.SlideRendering"/>), not one
+    /// the document embeds.
+    /// </summary>
+    public bool IsRenderedPage { get; init; }
+
+    /// <summary>Width in pixels; 0 when unknown (a format whose size is not read, or a manifest written before it was recorded).</summary>
+    public int Width { get; init; }
+
+    /// <summary>Height in pixels; 0 when unknown, as <see cref="Width"/>.</summary>
+    public int Height { get; init; }
+
+    /// <summary>Size of the stored file in bytes.</summary>
+    public long Size { get; init; }
+
+    /// <summary>
+    /// <see cref="Options.FileVaultOptions.SelectImagesForEnrichment"/> rejected the image on the last run: it was not
+    /// offered to the image enricher, and it is neither pending nor failed.
+    /// </summary>
+    public bool NotSelected { get; init; }
+
     /// <summary>True once a description has been persisted for this image.</summary>
     public bool IsDescribed => !string.IsNullOrWhiteSpace(Description);
 
@@ -409,6 +444,13 @@ public sealed record ContentSpan(int Start, int End)
 
     /// <summary>End of the stretch in a timed source.</summary>
     public TimeSpan? EndTime { get; init; }
+
+    /// <summary>
+    /// The text was read from a picture of the page by a model (<see cref="Options.FileVaultOptions.PageReading"/>), not
+    /// from the document's own text. Chunks from such a page say so in their metadata (<c>pages_read_from_image</c>).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReadFromImage { get; init; }
 }
 
 /// <summary>Spans over one text, and the hash of that text (SHA-256, lowercase hex of its UTF-8 bytes).</summary>

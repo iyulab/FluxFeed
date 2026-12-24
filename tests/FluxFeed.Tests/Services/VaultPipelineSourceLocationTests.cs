@@ -123,6 +123,30 @@ public sealed class VaultPipelineSourceLocationTests : IDisposable
     private static MemorizeOptions SmallChunks => new() { MaxChunkSize = 60, OverlapSize = 0, Strategy = "Paragraph", SkipCommit = true };
 
     [Fact]
+    public async Task Memorize_ChunksOfAPageReadFromItsPicture_SayWhichPages_AndNoOtherChunkDoes()
+    {
+        var (text, spans) = TwoPages();
+        spans[1] = spans[1] with { ReadFromImage = true };
+        var pipeline = CreatePipeline(ExtractorReturning(text, spans));
+        var entry = await NewEntryAsync();
+
+        await pipeline.MemorizeAsync(entry, SmallChunks, TestContext.Current.CancellationToken);
+
+        _stored.Should().Contain(c => c.Content.Contains("north region") && !c.Metadata!.ContainsKey(VaultPipeline.PagesReadFromImageMetadataKey));
+        _stored.Where(c => c.Content.Contains("Returns stayed")).Should().NotBeEmpty()
+            .And.OnlyContain(c => (string)c.Metadata![VaultPipeline.PagesReadFromImageMetadataKey] == "2");
+    }
+
+    [Fact]
+    public void AChunkOverSeveralPages_NamesOnlyThePagesReadFromAPicture()
+    {
+        var location = new ContentLocation { StartPage = 3, EndPage = 8 };
+
+        VaultPipeline.LocationMetadata(location, [2, 4, 5, 7, 9])![VaultPipeline.PagesReadFromImageMetadataKey].Should().Be("4-5,7");
+        VaultPipeline.LocationMetadata(location, [1, 9])!.Should().NotContainKey(VaultPipeline.PagesReadFromImageMetadataKey);
+    }
+
+    [Fact]
     public async Task Memorize_ChunksCarryThePageTheyCameFrom()
     {
         var (text, spans) = TwoPages();

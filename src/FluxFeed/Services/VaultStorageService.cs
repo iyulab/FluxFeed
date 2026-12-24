@@ -198,7 +198,8 @@ public sealed partial class VaultStorageService : IVaultStorageService
             var carriedDescription = image.Description;
             EnrichmentFailure? carriedFailure = null;
             if (previous.TryGetValue(image.Id, out var prior) &&
-                await IsSameStoredImageAsync(filePath, image.Data, ct))
+                // The file as it was stored: its extension can differ from this extraction's.
+                await IsSameStoredImageAsync(Path.Combine(entry.ImagesPath, prior.FileName), image.Data, ct))
             {
                 if (carriedDescription == null)
                     carriedDescription = prior.Description;
@@ -220,6 +221,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
                 // other entry stays as it was.
                 PageNumbers = image.PageNumbers.Count > 1 ? [.. image.PageNumbers] : null,
                 ReadAsPage = image.ReadAsPage,
+                IsRenderedPage = image.IsRenderedPage,
                 Width = image.Width,
                 Height = image.Height,
                 Size = image.Data.Length,
@@ -277,6 +279,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
                     PageNumber = item.PageNumber,
                     PageNumbers = item.ShownOn(),
                     ReadAsPage = item.ReadAsPage,
+                    IsRenderedPage = item.IsRenderedPage,
                     Width = item.Width,
                     Height = item.Height
                 });
@@ -306,6 +309,11 @@ public sealed partial class VaultStorageService : IVaultStorageService
                 PageNumber = item.PageNumber,
                 PageNumbers = item.ShownOn(),
                 ReadAsPage = item.ReadAsPage,
+                IsRenderedPage = item.IsRenderedPage,
+                Width = item.Width,
+                Height = item.Height,
+                Size = item.Size,
+                NotSelected = item.NotSelected,
                 LastEnrichmentFailure = item.LastEnrichmentFailure
             })
             .ToList();
@@ -327,6 +335,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
 
         target.Description = description;
         target.LastEnrichmentFailure = null;
+        target.NotSelected = false;
 
         var json = JsonSerializer.Serialize(manifest, JsonOptions);
         await AtomicFile.WriteAllTextAsync(entry.ImagesManifestPath, json, entry.EntryPath, ct);
@@ -346,6 +355,29 @@ public sealed partial class VaultStorageService : IVaultStorageService
         ArgumentException.ThrowIfNullOrEmpty(imageId);
         return WithManifestLockAsync(
             entry, () => SetImageEnrichmentFailureCoreAsync(entry, imageId, reason, attemptCount, isPermanent, ct), ct);
+    }
+
+    public Task SetImagesNotSelectedAsync(VaultEntry entry, IReadOnlyCollection<string> imageIds, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(imageIds);
+        return WithManifestLockAsync(entry, () => SetImagesNotSelectedCoreAsync(entry, imageIds.ToHashSet(StringComparer.Ordinal), ct), ct);
+    }
+
+    private static async Task<bool> SetImagesNotSelectedCoreAsync(VaultEntry entry, HashSet<string> imageIds, CancellationToken ct)
+    {
+        if (await ReadManifestAsync(entry, ct) is not { } manifest)
+            return false;
+
+        var changed = manifest.Where(item => item.NotSelected != imageIds.Contains(item.Id)).ToList();
+        if (changed.Count == 0)
+            return false;
+
+        foreach (var item in changed)
+            item.NotSelected = !item.NotSelected;
+
+        var json = JsonSerializer.Serialize(manifest, JsonOptions);
+        await AtomicFile.WriteAllTextAsync(entry.ImagesManifestPath, json, entry.EntryPath, ct);
+        return true;
     }
 
     private async Task<bool> SetImageEnrichmentFailureCoreAsync(
@@ -582,6 +614,12 @@ public sealed partial class VaultStorageService : IVaultStorageService
         "image/webp" => ".webp",
         "image/bmp" => ".bmp",
         "image/svg+xml" => ".svg",
+        "image/tiff" => ".tiff",
+        "image/jp2" => ".jp2",
+        "image/j2c" => ".j2c",
+        "image/emf" => ".emf",
+        "image/wmf" => ".wmf",
+        "image/vnd.ms-photo" => ".wdp",
         _ => ".bin"
     };
 
@@ -649,6 +687,12 @@ public sealed partial class VaultStorageService : IVaultStorageService
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public List<int>? PageNumbers { get; init; }
         public bool ReadAsPage { get; init; }
+        // Written only when true, so the manifest of every other image stays as it was.
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool IsRenderedPage { get; init; }
+        // Settable: the vault's selection is recorded when images are offered. Written only when true.
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool NotSelected { get; set; }
         public int Width { get; init; }
         public int Height { get; init; }
         public long Size { get; init; }

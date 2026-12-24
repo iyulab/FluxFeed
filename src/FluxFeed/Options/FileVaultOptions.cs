@@ -167,6 +167,16 @@ public sealed class FileVaultOptions
     public IReadOnlyList<string>? ImageEnrichmentContentTypes { get; set; }
 
     /// <summary>
+    /// Which stored images are offered to the registered <see cref="Interfaces.IVaultImageEnricher"/> — for example
+    /// <c>image =&gt; image.Width &gt;= 200 &amp;&amp; image.Height &gt;= 100</c> to leave out logos and rules. An image it rejects is
+    /// recorded as <see cref="Interfaces.VaultImage.NotSelected"/>: neither pending nor failed, and no call is spent on it.
+    /// It is asked again on every run for each image that has no description, so a wider selection offers the images an
+    /// earlier one rejected; a description already stored is kept. An exception it throws fails the run. Null (the default)
+    /// offers every image.
+    /// </summary>
+    public Func<Interfaces.VaultImage, bool>? SelectImagesForEnrichment { get; set; }
+
+    /// <summary>
     /// How the extractor's LLM refinement runs, when an <c>ILlmRefiner</c> is registered (without one there is no LLM
     /// refinement and this is not read). Null uses FileFlux's defaults: one whole-document pass, after which the entry has no
     /// page spans. <c>Scope = LlmRefineScope.Pages</c> refines page by page, checks each output against its page and keeps
@@ -182,6 +192,15 @@ public sealed class FileVaultOptions
     /// Changing it does not re-extract stored entries by itself — refresh with re-extraction to apply it to them.
     /// </summary>
     public PageReadingOptions? PageReading { get; set; }
+
+    /// <summary>
+    /// Which PDF pages the extractor adds to the entry's images as a picture of the whole page (FileFlux
+    /// <c>ExtractOptions.PageRendering</c>): a chart or diagram drawn with lines and shapes is no embedded picture, so its
+    /// labels reach the text and the drawing is lost. The page keeps its text, and the picture
+    /// (<see cref="Interfaces.VaultImage.IsRenderedPage"/>) is described like any other image. Null (the default): no page
+    /// is rendered. Changing it does not re-extract stored entries by itself — refresh with re-extraction to apply it to them.
+    /// </summary>
+    public PageRenderingOptions? PageRendering { get; set; }
 
     /// <summary>
     /// Which presentation slides (<c>.pptx</c>) the extractor renders as images (FileFlux <c>ExtractOptions.SlideRendering</c>):

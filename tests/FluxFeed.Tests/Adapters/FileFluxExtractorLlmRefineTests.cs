@@ -20,12 +20,12 @@ namespace FluxFeed.Tests.Adapters;
 public class FileFluxExtractorLlmRefineTests
 {
     private static (FileFluxExtractor Extractor, IDocumentProcessor Processor) Create(
-        string refinedText, IReadOnlyList<SourceSpan> refinedSpans, LlmRefinedContent? llm)
+        string refinedText, IReadOnlyList<SourceSpan> refinedSpans, LlmRefinedContent? llm, RawContent? raw = null)
     {
         var processor = Substitute.For<IDocumentProcessor>();
         processor.Result.Returns(new ProcessingResult
         {
-            Raw = new RawContent { Text = refinedText },
+            Raw = raw ?? new RawContent { Text = refinedText },
             Refined = new RefinedContent { Text = refinedText, Spans = refinedSpans },
             LlmRefined = llm,
         });
@@ -83,6 +83,63 @@ public class FileFluxExtractorLlmRefineTests
         await extractor.ExtractAsync("deck.pptx", new ExtractionSettings { SlideRendering = slideRendering }, TestContext.Current.CancellationToken);
 
         await processor.Received(1).ExtractAsync(Arg.Is<ExtractOptions>(o => o.SlideRendering == slideRendering), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TheVaultsPageRendering_AndWhoDescribesImages_ReachFileFluxExtraction()
+    {
+        var pageRendering = new PageRenderingOptions { SelectPages = q => q.FillOperators > 20 };
+        var (extractor, processor) = Create("alpha\n\nbravo", TwoPages, llm: null);
+
+        await extractor.ExtractAsync("doc.pdf", new ExtractionSettings { PageRendering = pageRendering, DescribeImages = false }, TestContext.Current.CancellationToken);
+        await extractor.ExtractAsync("doc.pdf", ct: TestContext.Current.CancellationToken);
+
+        await processor.Received(1).ExtractAsync(Arg.Is<ExtractOptions>(o => o.PageRendering == pageRendering && !o.DescribeImages), Arg.Any<CancellationToken>());
+        await processor.Received(1).ExtractAsync(Arg.Is<ExtractOptions>(o => o.PageRendering == null && o.DescribeImages), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task PagesReadFromAnImage_AreMarkedOnTheirSpans_AndTheHintsNameThePages()
+    {
+        var raw = new RawContent
+        {
+            Text = "alpha\n\nbravo",
+            PageReads =
+            [
+                new PageRead(2) { Outcome = PageReadOutcome.Replaced, Text = "bravo" },
+                new PageRead(5) { Outcome = PageReadOutcome.Kept, Reason = PageRead.RenderGaps },
+                new PageRead(4) { Outcome = PageReadOutcome.Kept, Reason = PageRead.RenderGaps },
+                new PageRead(9) { Outcome = PageReadOutcome.Kept, Reason = PageRead.LowCoverage },
+                new PageRead(6) { Outcome = PageReadOutcome.Failed, Reason = PageRead.ReadFailed },
+                new PageRead(7) { Outcome = PageReadOutcome.Skipped, Reason = PageRead.OverBudget },
+                new PageRead(8) { Outcome = PageReadOutcome.Skipped, Reason = PageRead.OverBudget },
+            ],
+            Quality = new ExtractionQuality
+            {
+                Pages = [new PageQuality(1), new PageQuality(2) { SuppressedTextRuns = 3 }, new PageQuality(4) { UndecodableContentStreams = 1 }, new PageQuality(5) { ReplacementCharacters = 2 }],
+            },
+        };
+        var (extractor, _) = Create("alpha\n\nbravo", TwoPages, llm: null, raw);
+
+        var result = await extractor.ExtractAsync("doc.pdf", ct: TestContext.Current.CancellationToken);
+
+        result.Spans!.Select(s => s.ReadFromImage).Should().Equal(false, true);
+        result.Hints.Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["page_reads_replaced_pages"] = "2",
+            ["page_reads_kept_pages"] = "low_coverage:9;render_gaps:4-5",
+            ["page_reads_failed_pages"] = "read_failed:6",
+            ["page_reads_skipped_pages"] = "over_budget:7-8",
+            ["pages_with_lost_text"] = "4-5",
+        });
+    }
+
+    [Fact]
+    public async Task ADocumentWithoutPageOutcomes_GainsNoHint()
+    {
+        var (extractor, _) = Create("alpha\n\nbravo", TwoPages, llm: null);
+
+        (await extractor.ExtractAsync("doc.pdf", ct: TestContext.Current.CancellationToken)).Hints.Should().BeNull();
     }
 
     [Fact]
