@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.64.0] - 2026-12-24
 
 ### Added
 - **`FileVaultOptions.SelectImagesForEnrichment`** chooses which images the image enricher is called for. A rejected image is `VaultImage.NotSelected`: neither pending nor failed. `VaultImage` gains `Width`, `Height`, `Size` and `IsRenderedPage` to decide on.
@@ -24,7 +24,7 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ### Dependencies
 - Re-pinned sibling package(s) `FileFlux` 0.73.0 -> 0.74.0.
-- Re-pinned sibling package(s) `FluxIndex.Core` 0.115.0 -> 0.116.0, `FluxIndex.Storage.SQLite` 0.115.0 -> 0.116.0.
+- Re-pinned sibling package(s) `FluxIndex.Core` 0.115.0 -> 0.117.0.
 
 ## [0.63.0] - 2026-12-23
 
