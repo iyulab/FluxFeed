@@ -182,7 +182,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
         // (which re-extracts) would silently reset the attempt count, and a permanently-failed image
         // would be offered to the enricher again on the very next memorize.
         var previous = (await ReadPreviousManifestForRewriteAsync(entry, ct) ?? [])
-            .Where(item => !string.IsNullOrWhiteSpace(item.Description) || item.LastEnrichmentFailure != null)
+            .Where(item => !string.IsNullOrWhiteSpace(item.Description) || item.NothingToDescribe || item.LastEnrichmentFailure != null)
             .ToDictionary(item => item.Id, StringComparer.Ordinal);
 
         var manifest = new List<ImageManifestEntry>();
@@ -196,6 +196,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
             var filePath = Path.Combine(entry.ImagesPath, fileName);
 
             var carriedDescription = image.Description;
+            var carriedNothingToDescribe = false;
             EnrichmentFailure? carriedFailure = null;
             if (previous.TryGetValue(image.Id, out var prior) &&
                 // The file as it was stored: its extension can differ from this extraction's.
@@ -203,6 +204,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
             {
                 if (carriedDescription == null)
                     carriedDescription = prior.Description;
+                carriedNothingToDescribe = prior.NothingToDescribe && carriedDescription == null;
                 carriedFailure = prior.LastEnrichmentFailure;
             }
 
@@ -225,6 +227,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
                 Width = image.Width,
                 Height = image.Height,
                 Size = image.Data.Length,
+                NothingToDescribe = carriedNothingToDescribe,
                 LastEnrichmentFailure = carriedFailure
             });
 
@@ -314,6 +317,7 @@ public sealed partial class VaultStorageService : IVaultStorageService
                 Height = item.Height,
                 Size = item.Size,
                 NotSelected = item.NotSelected,
+                NothingToDescribe = item.NothingToDescribe,
                 LastEnrichmentFailure = item.LastEnrichmentFailure
             })
             .ToList();
@@ -336,11 +340,34 @@ public sealed partial class VaultStorageService : IVaultStorageService
         target.Description = description;
         target.LastEnrichmentFailure = null;
         target.NotSelected = false;
+        target.NothingToDescribe = false;
 
         var json = JsonSerializer.Serialize(manifest, JsonOptions);
         await AtomicFile.WriteAllTextAsync(entry.ImagesManifestPath, json, entry.EntryPath, ct);
 
         LogStoredImageDescription(_logger, imageId, entry.Id);
+        return true;
+    }
+
+    public Task<bool> SetImageNothingToDescribeAsync(VaultEntry entry, string imageId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(imageId);
+        return WithManifestLockAsync(entry, () => SetImageNothingToDescribeCoreAsync(entry, imageId, ct), ct);
+    }
+
+    private static async Task<bool> SetImageNothingToDescribeCoreAsync(VaultEntry entry, string imageId, CancellationToken ct)
+    {
+        var manifest = await ReadManifestAsync(entry, ct);
+        var target = manifest?.FirstOrDefault(item => item.Id == imageId);
+        if (target == null)
+            return false;
+
+        target.NothingToDescribe = true;
+        target.LastEnrichmentFailure = null;
+        target.NotSelected = false;
+
+        var json = JsonSerializer.Serialize(manifest, JsonOptions);
+        await AtomicFile.WriteAllTextAsync(entry.ImagesManifestPath, json, entry.EntryPath, ct);
         return true;
     }
 
@@ -693,6 +720,9 @@ public sealed partial class VaultStorageService : IVaultStorageService
         // Settable: the vault's selection is recorded when images are offered. Written only when true.
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool NotSelected { get; set; }
+        // Settable: recorded when the enricher answers. Written only when true.
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool NothingToDescribe { get; set; }
         public int Width { get; init; }
         public int Height { get; init; }
         public long Size { get; init; }

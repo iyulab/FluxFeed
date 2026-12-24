@@ -660,9 +660,13 @@ services.AddSingleton<IVaultImageEnricher, VisionEnricher>();
 // MyVisionModel stands for whatever vision client you use.
 public sealed class VisionEnricher(MyVisionModel vision) : IVaultImageEnricher
 {
-    public Task<string?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default)
-        => vision.CaptionAsync(request.Image.FilePath, request.DocumentText, ct);
-        // returning null means "not this time" — the pipeline retries that image on the next run
+    public async Task<VaultImageDescription?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default)
+    {
+        string? caption = await vision.CaptionAsync(request.Image.FilePath, request.DocumentText, ct);
+        if (caption == "NONE") // what your prompt asks the model to answer for a picture without content
+            return VaultImageDescription.NothingToDescribe;
+        return caption; // a string converts; null means "not this time" — the pipeline retries that image on the next run
+    }
 }
 ```
 
@@ -708,6 +712,11 @@ A rejected image is `VaultImage.NotSelected` in the manifest — neither pending
 every run for images without a description, so widening it offers the earlier rejects; narrowing it keeps descriptions
 already stored. `Width` / `Height` are 0 when the size is not known (a format that is neither PNG nor reported by the
 reader), so decide what a 0 means for you.
+
+Size does not tell every picture without content (a wide gradient, an empty background). For those the enricher can look
+and answer `VaultImageDescription.NothingToDescribe`: the image becomes `VaultImage.NothingToDescribe` — neither pending
+nor failed, no warning — and is not offered again. The mark lasts as long as a description would: a re-memorize keeps it,
+a changed image or an entry removed and memorized anew is asked about again.
 
 With an `IVaultImageEnricher` registered, the vault alone describes images: FileFlux's own `IImageToTextService`, if
 registered, still reads pages (`PageReading`) but does not write image descriptions into the text as well.

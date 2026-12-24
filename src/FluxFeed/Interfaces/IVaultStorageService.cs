@@ -115,6 +115,13 @@ public interface IVaultStorageService
         CancellationToken ct = default);
 
     /// <summary>
+    /// Records that the enricher looked at this image and found nothing to describe
+    /// (<see cref="VaultImage.NothingToDescribe"/>), and clears any prior <see cref="VaultImage.LastEnrichmentFailure"/>.
+    /// </summary>
+    /// <returns>False when the entry has no manifest or no image with that id.</returns>
+    Task<bool> SetImageNothingToDescribeAsync(VaultEntry entry, string imageId, CancellationToken ct = default);
+
+    /// <summary>
     /// Records which images the vault's selection leaves out (<see cref="VaultImage.NotSelected"/>): exactly the images
     /// in <paramref name="imageIds"/> are marked, every other image of the entry is unmarked. Nothing is written when the
     /// manifest already says so, or when the entry has none.
@@ -393,6 +400,13 @@ public sealed class VaultImage
     /// offered to the image enricher, and it is neither pending nor failed.
     /// </summary>
     public bool NotSelected { get; init; }
+
+    /// <summary>
+    /// The image enricher looked at the image and found nothing to describe
+    /// (<see cref="VaultImageDescription.NothingToDescribe"/>): it is neither pending nor failed and is not offered
+    /// again. Kept as long as a description is - an entry removed and memorized anew, or a changed image, starts over.
+    /// </summary>
+    public bool NothingToDescribe { get; init; }
 
     /// <summary>True once a description has been persisted for this image.</summary>
     public bool IsDescribed => !string.IsNullOrWhiteSpace(Description);

@@ -66,12 +66,12 @@ public class VaultPipelineImageEnrichmentTests : IDisposable
     }
 
     /// <summary>Records every call so idempotence and retry can be asserted per image.</summary>
-    private sealed class RecordingEnricher(Func<VaultImageDescriptionRequest, string?> describe) : IVaultImageEnricher
+    private sealed class RecordingEnricher(Func<VaultImageDescriptionRequest, VaultImageDescription?> describe) : IVaultImageEnricher
     {
         public List<string> Calls { get; } = [];
         public List<VaultImageDescriptionRequest> Requests { get; } = [];
 
-        public Task<string?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default)
+        public Task<VaultImageDescription?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default)
         {
             Calls.Add(request.Image.Id);
             Requests.Add(request);
@@ -207,6 +207,62 @@ public class VaultPipelineImageEnrichmentTests : IDisposable
         var manifest = await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken);
         manifest.Single(i => i.Id == "chart").Description.Should().Be("First.", "a narrower selection does not take a description away");
         manifest.Should().OnlyContain(i => !i.NotSelected);
+    }
+
+    [Fact]
+    public async Task AnImageWithNothingToDescribe_IsSettled_WithoutAFailure_AndNotOfferedAgain()
+    {
+        var entry = CreateEntry("nothing.pdf");
+        var extraction = new ExtractionResult { Content = "Body text.", Images = [Sized("chart", 800, 600), Sized("gradient", 900, 80)] };
+        await CreatePipeline(extraction, new RecordingEnricher(r => r.Image.Id == "gradient" ? throw new InvalidOperationException("busy") : "A chart."))
+            .MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        var second = new RecordingEnricher(_ => VaultImageDescription.NothingToDescribe);
+        await CreatePipeline(extraction, second).MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+        var third = new RecordingEnricher(_ => "Never.");
+        await CreatePipeline(extraction, third).MemorizeAsync(entry, ct: TestContext.Current.CancellationToken); // extracts again
+        await CreatePipeline(extraction, third).RefreshAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        second.Calls.Should().Equal("gradient");
+        third.Calls.Should().BeEmpty();
+        entry.PendingEnrichment.Should().NotHaveFlag(EnrichmentStages.ImageDescriptions);
+        var manifest = await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken);
+        var gradient = manifest.Single(i => i.Id == "gradient");
+        gradient.NothingToDescribe.Should().BeTrue();
+        gradient.IsDescribed.Should().BeFalse();
+        gradient.LastEnrichmentFailure.Should().BeNull("the earlier failure is settled by the answer");
+        manifest.Single(i => i.Id == "chart").NothingToDescribe.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AChangedImage_IsAskedAboutAgain_AfterNothingToDescribe()
+    {
+        var entry = CreateEntry("nothing-changed.pdf");
+        await CreatePipeline(new ExtractionResult { Content = "Body text.", Images = [Sized("fig", 900, 80)] },
+                new RecordingEnricher(_ => VaultImageDescription.NothingToDescribe))
+            .MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        var changed = new ImageArtifact { Id = "fig", Data = [9, 9, 9], ContentType = "image/png", Width = 900, Height = 80 };
+        var second = new RecordingEnricher(_ => "A chart now.");
+        await CreatePipeline(new ExtractionResult { Content = "Body text.", Images = [changed] }, second)
+            .MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        second.Calls.Should().Equal("fig");
+        var image = (await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken)).Single();
+        image.Description.Should().Be("A chart now.");
+        image.NothingToDescribe.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AnEmptyDescription_IsAFailedAttempt_NotNothingToDescribe()
+    {
+        var entry = CreateEntry("blank.pdf");
+        await CreatePipeline(new ExtractionResult { Content = "Body text.", Images = [Sized("fig", 900, 80)] }, new RecordingEnricher(_ => ""))
+            .MemorizeAsync(entry, ct: TestContext.Current.CancellationToken);
+
+        var image = (await _storage.GetImageManifestAsync(entry, TestContext.Current.CancellationToken)).Single();
+        image.NothingToDescribe.Should().BeFalse();
+        image.LastEnrichmentFailure!.AttemptCount.Should().Be(1);
     }
 
     [Fact]

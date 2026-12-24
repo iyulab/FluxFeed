@@ -20,12 +20,40 @@ public interface IVaultImageEnricher
     /// Produces a description of the requested image, suitable for indexing and retrieval.
     /// </summary>
     /// <returns>
-    /// The description, or <c>null</c> to report "not this time". A null return is treated as a
-    /// retryable failure: the image stays pending and is offered again on the next memorize or
-    /// refresh, while the images that did succeed are persisted and never re-described. Throwing
-    /// has the same effect for this image and does not abort the other images or the memorize.
+    /// The description (a string converts to one); <see cref="VaultImageDescription.NothingToDescribe"/> when the
+    /// image was looked at and holds nothing worth describing, which settles it as a description does; or <c>null</c>
+    /// to report "not this time". A null return is treated as a retryable failure: the image stays pending and is
+    /// offered again on the next memorize or refresh, while the images that did succeed are persisted and never
+    /// re-described. Throwing has the same effect for this image and does not abort the other images or the memorize.
     /// </returns>
-    Task<string?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default);
+    Task<VaultImageDescription?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default);
+}
+
+/// <summary>
+/// What an <see cref="IVaultImageEnricher"/> says about an image it looked at: its description, or that there is
+/// nothing to describe.
+/// </summary>
+public sealed class VaultImageDescription
+{
+    private VaultImageDescription(string? text) => Text = text;
+
+    /// <summary>
+    /// The image was looked at and holds nothing worth indexing (a bullet, a gradient, an empty background). It is
+    /// recorded as <see cref="VaultImage.NothingToDescribe"/>: not a failure, not pending, and not offered again.
+    /// </summary>
+    public static VaultImageDescription NothingToDescribe { get; } = new(null);
+
+    /// <summary>The description, or null for <see cref="NothingToDescribe"/>.</summary>
+    public string? Text { get; }
+
+    /// <summary>
+    /// A description with this text. A null text converts to null ("not this time"); an empty one is a description
+    /// without content, which the pipeline treats the same way - it never means <see cref="NothingToDescribe"/>.
+    /// </summary>
+    public static VaultImageDescription? FromString(string? text) => text is null ? null : new VaultImageDescription(text);
+
+    /// <inheritdoc cref="FromString"/>
+    public static implicit operator VaultImageDescription?(string? text) => FromString(text);
 }
 
 /// <summary>

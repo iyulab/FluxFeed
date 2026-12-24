@@ -82,10 +82,10 @@ public sealed class PageRenderingRealStackTests : IDisposable
     {
         public int Calls { get; private set; }
 
-        public Task<string?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default)
+        public Task<VaultImageDescription?> DescribeAsync(VaultImageDescriptionRequest request, CancellationToken ct = default)
         {
             Calls++;
-            return Task.FromResult<string?>("Bar chart of revenue, rising through the regions.");
+            return Task.FromResult<VaultImageDescription?>("Bar chart of revenue, rising through the regions.");
         }
     }
 

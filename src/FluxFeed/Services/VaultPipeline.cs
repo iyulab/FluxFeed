@@ -558,13 +558,13 @@ public sealed partial class VaultPipeline : IVaultPipeline
         && (await SelectPendingImagesAsync(entry, await _storage.GetImageManifestAsync(entry, ct), ct)).Count > 0;
 
     /// <summary>
-    /// The images still to be offered to the enricher: not described, not on a page read as a page (its content is in the
+    /// The images still to be offered to the enricher: not described, not found empty by it, not on a page read as a page (its content is in the
     /// text already), not permanently failed, and wanted by <see cref="FileVaultOptions.SelectImagesForEnrichment"/>. The
     /// ones the selection rejects are recorded as not selected, so the manifest tells them from images still waiting.
     /// </summary>
     private async Task<List<VaultImage>> SelectPendingImagesAsync(VaultEntry entry, IReadOnlyList<VaultImage> images, CancellationToken ct)
     {
-        var pending = images.Where(i => !i.IsDescribed && !i.ReadAsPage && i.LastEnrichmentFailure?.IsPermanent != true).ToList();
+        var pending = images.Where(i => !i.IsDescribed && !i.NothingToDescribe && !i.ReadAsPage && i.LastEnrichmentFailure?.IsPermanent != true).ToList();
         var rejected = new HashSet<string>(StringComparer.Ordinal);
         if (_options.SelectImagesForEnrichment is { } select)
         {
@@ -744,6 +744,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         LogEnrichingImages(_logger, pending.Count, entry.SourcePath);
 
         var failed = 0;
+        var empty = 0;
         foreach (var image in pending)
         {
             ct.ThrowIfCancellationRequested();
@@ -758,7 +759,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
                 continue;
             }
 
-            string? description;
+            VaultImageDescription? description;
             try
             {
                 description = await _imageEnricher.DescribeAsync(new VaultImageDescriptionRequest
@@ -783,18 +784,25 @@ public sealed partial class VaultPipeline : IVaultPipeline
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(description))
+            if (ReferenceEquals(description, VaultImageDescription.NothingToDescribe))
+            {
+                await _storage.SetImageNothingToDescribeAsync(entry, image.Id, ct);
+                empty++;
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(description?.Text))
             {
                 await RecordEnrichmentFailureAsync(entry, image, "enricher returned no description", ct);
                 failed++;
                 continue;
             }
 
-            await _storage.SetImageDescriptionAsync(entry, image.Id, description, ct);
+            await _storage.SetImageDescriptionAsync(entry, image.Id, description.Text, ct);
             described++;
         }
 
-        LogEnrichedImages(_logger, described, failed, entry.SourcePath);
+        LogEnrichedImages(_logger, described, failed, empty, entry.SourcePath);
         return described;
     }
 
@@ -3042,8 +3050,8 @@ public sealed partial class VaultPipeline : IVaultPipeline
     private static partial void LogCreatedImageChunks(ILogger logger, int chunkCount, string sourcePath);
     [LoggerMessage(Level = LogLevel.Information, Message = "Describing {PendingCount} extracted images for {SourcePath}")]
     private static partial void LogEnrichingImages(ILogger logger, int pendingCount, string sourcePath);
-    [LoggerMessage(Level = LogLevel.Information, Message = "Image descriptions for {SourcePath}: {DescribedCount} available, {FailedCount} still pending")]
-    private static partial void LogEnrichedImages(ILogger logger, int describedCount, int failedCount, string sourcePath);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Image descriptions for {SourcePath}: {DescribedCount} available, {FailedCount} still pending, {EmptyCount} with nothing to describe")]
+    private static partial void LogEnrichedImages(ILogger logger, int describedCount, int failedCount, int emptyCount, string sourcePath);
     [LoggerMessage(Level = LogLevel.Warning, Message = "Enricher failed for image {ImageId} of {SourcePath}; it stays pending for the next run")]
     private static partial void LogImageEnrichmentFailed(ILogger logger, Exception exception, string imageId, string sourcePath);
     [LoggerMessage(Level = LogLevel.Warning, Message = "Image {ImageId} of {SourcePath} reached the enrichment attempt ceiling ({AttemptCount}); it will not be retried again")]
