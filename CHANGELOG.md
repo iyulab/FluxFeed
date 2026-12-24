@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.65.0] - 2026-12-24
 
 ### Added
 - **An image enricher can say it looked and there is nothing to describe**: return `VaultImageDescription.NothingToDescribe`. The image is `VaultImage.NothingToDescribe`: neither pending nor failed, no warning is logged, and it is not offered again. A re-memorize keeps the mark; a changed image, or an entry removed and memorized anew, starts over.
