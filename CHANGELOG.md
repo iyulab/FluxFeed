@@ -6,6 +6,23 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [Unreleased]
+
+### Fixed
+- **Renaming, deleting or moving a folder inside a watched folder reaches the vault.** The watcher did not listen for folder
+  names: after a rename the entries stayed at the old path, although the README promised `MoveFolderAsync`. A folder that is
+  deleted or moved away removes its entries, one that is moved in is memorized file by file. A folder move that is refused for a
+  file with a queued job is retried like a single file's.
+- **Changes the watcher missed are caught up.** When many files change at once the system drops events; the folder is now
+  compared with the vault once after such an error. Before, those files waited for the next `SyncAsync`.
+- **The user's git settings no longer stop the vault.** With commit signing or a shared commit hook in the global git
+  configuration every commit failed, and with it the indexing; a global ignore file could leave vault files out of the history.
+  Every git call of the vault now sets its own values. Existing vaults need nothing.
+
+### Changed
+- **Breaking: `IFileWatcherService` has a `FolderDeleted` event**, and `FileRenamedEventArgs` an `IsFolder`. `ErrorOccurred` is raised after the watcher
+  was started again (before: one second earlier, while it was off). **Migration**: an own implementation of the interface adds the event.
+
 ## [0.65.1] - 2026-12-28
 
 ### Dependencies

@@ -30,6 +30,36 @@ public class GitServiceTests : IDisposable
         _log.Warnings.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = no-such-signing-program\n")]
+    [InlineData("[core]\n\thooksPath = HOOKS\n")]
+    [InlineData("[core]\n\texcludesFile = IGNORE\n")]
+    [InlineData("[core]\n\tautocrlf = true\n\tsafecrlf = true\n")]
+    [InlineData("[diff]\n\texternal = no-such-diff-program\n")]
+    public async Task The_users_git_settings_do_not_apply_to_the_vault(string userSettings)
+    {
+        // The settings a developer's machine or a company image sets for every repository. They go into the vault's own
+        // configuration here, which outranks the global one, so that the test does not touch the machine's.
+        var ct = TestContext.Current.CancellationToken;
+        await _git.InitAsync(_repoDir, ct);
+        var hooks = Directory.CreateDirectory(Path.Combine(_repoDir, ".git", "company-hooks")).FullName;
+        var hook = Path.Combine(hooks, "commit-msg");
+        await File.WriteAllTextAsync(hook, "#!/bin/sh\nexit 1\n", ct);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var ignore = Path.Combine(_repoDir, ".git", "ignore");
+        await File.WriteAllTextAsync(ignore, "*.md\n", ct);
+        await File.AppendAllTextAsync(Path.Combine(_repoDir, ".git", "config"),
+            userSettings.Replace("HOOKS", hooks.Replace('\\', '/')).Replace("IGNORE", ignore.Replace('\\', '/')), ct);
+
+        await File.WriteAllTextAsync(Path.Combine(_repoDir, "refined.md"), "one\ntwo\n", ct);
+        var commit = await _git.CommitAsync(_repoDir, "v1", ct);
+
+        commit.Should().NotBeNull();
+        (await _git.ShowFileAsync(_repoDir, "HEAD", "refined.md", ct)).Should().Contain("two");
+        (await _git.DiffLastChangeAsync(_repoDir, ct: ct)).Should().Contain("+two");
+    }
+
     [Fact]
     public async Task DiffLastChangeAsync_FirstCommit_DoesNotLogWarnings()
     {

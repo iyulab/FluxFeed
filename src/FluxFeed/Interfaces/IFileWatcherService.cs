@@ -6,7 +6,8 @@ namespace FluxFeed.Interfaces;
 /// Watches folders and raises an event for each file created, modified, deleted or renamed in them.
 /// Created and modified events are debounced (<see cref="Options.FileVaultOptions.DebounceDelayMs"/>); deletes and
 /// renames are raised at once. Created, modified and deleted events are raised only for files that match the folder's
-/// include/exclude patterns; <see cref="FileRenamed"/> is raised for every rename.
+/// include/exclude patterns; <see cref="FileRenamed"/> is raised for every rename, of a file or of a folder. A folder that
+/// is moved in as a whole is reported as the files in it.
 /// </summary>
 /// <remarks>
 /// For a folder added with <c>autoMemorize: true</c> the vault subscribes and applies the changes itself
@@ -34,12 +35,19 @@ public interface IFileWatcherService : IDisposable
     event EventHandler<FileChangeEventArgs>? FileDeleted;
 
     /// <summary>
-    /// Raised when a file is renamed.
+    /// Raised when a folder below a recursively watched folder is deleted or moved away; <see cref="FileChangeEventArgs.FilePath"/>
+    /// is the folder's path. A folder moved away as a whole is reported only here, not file by file.
+    /// </summary>
+    event EventHandler<FileChangeEventArgs>? FolderDeleted;
+
+    /// <summary>
+    /// Raised when a file or a folder is renamed (<see cref="FileRenamedEventArgs.IsFolder"/>).
     /// </summary>
     event EventHandler<FileRenamedEventArgs>? FileRenamed;
 
     /// <summary>
-    /// Raised when an error occurs in the watcher.
+    /// Raised when an error occurs in the watcher, after it was started again. Changes made around the error may not have been
+    /// reported: when many files change at once the system's buffer overflows and drops events.
     /// </summary>
     event EventHandler<WatcherErrorEventArgs>? ErrorOccurred;
 
@@ -88,6 +96,9 @@ public sealed class FileRenamedEventArgs : EventArgs
     public Guid FolderId { get; init; }
     public string OldPath { get; init; } = string.Empty;
     public string NewPath { get; init; } = string.Empty;
+
+    /// <summary>Whether a folder was renamed, with everything in it.</summary>
+    public bool IsFolder { get; init; }
     public string OldFileName => Path.GetFileName(OldPath);
     public string NewFileName => Path.GetFileName(NewPath);
     public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.UtcNow;

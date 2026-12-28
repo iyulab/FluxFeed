@@ -357,7 +357,8 @@ foreach (var error in folder.Errors)
 | In the folder | In the vault |
 |---|---|
 | a file is created or saved (debounced by `DebounceDelayMs` — one save, one memorize) | `MemorizeAsync` (unchanged content is detected by hash and costs nothing) |
-| a tracked file is deleted | `RemoveAsync` |
+| a tracked file is deleted; a folder is deleted or moved away | `RemoveAsync`, for every entry that was in it |
+| a folder is moved or copied in | `MemorizeAsync` for each file that matches |
 | a tracked file is renamed | `MoveAsync` — nothing is extracted or embedded again |
 | a folder is renamed | `MoveFolderAsync` |
 | a file is renamed to a name the patterns reject / from one they rejected | `RemoveAsync` / `MemorizeAsync` |
@@ -370,6 +371,9 @@ var folder = await vault.AddWatchedFolderAsync(
 - Needs `FileVaultOptions.EnableRealTimeWatch` (the default). Changes are applied one at a time in the order they
   happened, on a background loop; a failure is logged and the next change still applies. A move the vault refuses
   because a job for that file is still queued is retried, then falls back to remove + memorize.
+- When very many files change at once the operating system can drop change events. The watcher reports that as an error, and
+  the folder is then compared with the vault once: changed files are memorized, entries of missing files removed (not when
+  the folder cannot be read or is empty).
 - The folder belongs to the vault, not to the scope you added it from: every scope of the container's `IVault` sees
   and can pause, resume or remove it, and under `IVaultFactory` each tenant has its own folders. Folders are not
   persisted — add them again at start-up, then `SyncAsync` to catch up on what changed while the process was down.
@@ -379,7 +383,7 @@ var folder = await vault.AddWatchedFolderAsync(
   entries either way: it is named in `SyncResult.HeldFolders` with their number, and they are not counted as orphans.
 - A rename out of a watched folder arrives as a delete, and into one as a create.
 - Without `autoMemorize` (the default) a folder is registered for `SyncAsync` / `ScanFolderAsync` and the watcher only
-  raises its events (`IFileWatcherService.FileCreated` / `FileModified` / `FileDeleted` / `FileRenamed`, each with the
+  raises its events (`IFileWatcherService.FileCreated` / `FileModified` / `FileDeleted` / `FolderDeleted` / `FileRenamed`, each with the
   folder's `FolderId`) for your own handling.
 - A `VaultManager` you construct yourself (outside `AddFileVault` / `IVaultFactory`) keeps its folders to itself and
   does not apply changes.

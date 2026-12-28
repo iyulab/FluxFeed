@@ -20,6 +20,12 @@ public sealed partial class GitService : IGitService
     private readonly bool _allowMissingGit;
     private bool? _isAvailable;
 
+    // The vault's history is the library's own record, so the user's git policy does not apply to it: a signing key that is
+    // missing or asks for a passphrase, a shared commit hook, a global ignore file or safecrlf would fail the commit or
+    // leave files out. Given on every call, so vaults created earlier are covered too. The hooks folder does not exist.
+    private const string OwnSettings =
+        "-c commit.gpgSign=false -c core.hooksPath=.git/no-hooks -c core.excludesFile= -c core.safecrlf=false -c core.fsmonitor=false ";
+
     public GitService(ILogger<GitService> logger, IOptions<FileVaultOptions>? options = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -101,7 +107,7 @@ public sealed partial class GitService : IGitService
     {
         if (!CheckGitAvailable()) return string.Empty;
 
-        var args = string.IsNullOrEmpty(filePath) ? "diff" : $"diff -- \"{filePath}\"";
+        var args = string.IsNullOrEmpty(filePath) ? "diff --no-ext-diff" : $"diff --no-ext-diff -- \"{filePath}\"";
         return await RunGitAsync(vaultPath, args, ct);
     }
 
@@ -128,7 +134,7 @@ public sealed partial class GitService : IGitService
         // First commit: diff against git's empty tree so the result reads as "everything was added".
         var baseRevision = parentExit == 0 ? "HEAD~1" : EmptyTreeSha;
 
-        var (output, exitCode) = await RunGitWithExitCodeAsync(vaultPath, $"diff {baseRevision} HEAD{pathArg}", ct);
+        var (output, exitCode) = await RunGitWithExitCodeAsync(vaultPath, $"diff --no-ext-diff {baseRevision} HEAD{pathArg}", ct);
         return exitCode == 0 ? output : string.Empty;
     }
 
@@ -273,7 +279,7 @@ public sealed partial class GitService : IGitService
         var startInfo = new ProcessStartInfo
         {
             FileName = _gitExecutable,
-            Arguments = arguments,
+            Arguments = OwnSettings + arguments,
             WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

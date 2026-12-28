@@ -1579,7 +1579,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
     /// Why the files missing from <paramref name="folder"/> are not known to be deleted, or null when it can be read and
     /// holds a file.
     /// </summary>
-    private static FolderHoldReason? HoldReasonOf(WatchedFolder folder)
+    internal static FolderHoldReason? HoldReasonOf(WatchedFolder folder)
     {
         try
         {
@@ -1619,7 +1619,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
     /// inside the folder starts with, and a sibling that merely shares its leading characters ("docs2" for "docs")
     /// does not.
     /// </summary>
-    private static string FolderPrefix(string folder)
+    internal static string FolderPrefix(string folder)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         // A root (a drive root, "/") keeps its separator when trimmed.
@@ -1630,7 +1630,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
     /// Whether <paramref name="path"/> lies inside the folder whose <see cref="FolderPrefix"/> is
     /// <paramref name="folderPrefix"/>, at any depth. Case-insensitive, like every other path comparison in the vault.
     /// </summary>
-    private static bool IsUnderFolder(string path, string folderPrefix) =>
+    internal static bool IsUnderFolder(string path, string folderPrefix) =>
         path.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase);
 
     public async Task<ScanResult> ScanFolderAsync(Guid folderId, CancellationToken ct = default)

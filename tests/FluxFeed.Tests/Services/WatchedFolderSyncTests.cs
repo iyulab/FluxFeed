@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using FluxFeed.Domain.Entities;
+using FluxFeed.Domain.Enums;
 using FluxFeed.Extensions;
 using FluxFeed.Interfaces;
 using FluxFeed.Options;
@@ -212,6 +213,113 @@ public sealed class WatchedFolderSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_move_refused_for_a_queued_file_is_retried_then_falls_back()
+    {
+        using var sync = Sync();
+        var folder = Folder(sync);
+        var oldDir = Path.Combine(_root, "docs");
+        var newDir = Path.Combine(_root, "notes");
+        var newFile = File(Path.Combine("notes", "a.md"));
+        var refused = new VaultFolderMoveResult
+        {
+            Errors = [new VaultMoveError { SourcePath = Path.Combine(oldDir, "a.md"), DestinationPath = newFile, ErrorMessage = "queued" }],
+        };
+        _vault.MoveFolderAsync(oldDir, newDir, Arg.Any<CancellationToken>()).Returns(refused);
+
+        _watcher.Renamed(folder.Id, oldDir, newDir);
+        await sync.DrainAsync(Ct);
+
+        await _vault.Received(4).MoveFolderAsync(oldDir, newDir, Arg.Any<CancellationToken>());
+        await _vault.Received(1).RemoveAsync(Path.Combine(oldDir, "a.md"), Arg.Any<CancellationToken>());
+        await _vault.Received(1).MemorizeAsync(newFile, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // the share dropped: nothing to read, so nothing is known to be deleted
+    public async Task After_a_watcher_error_the_folder_is_compared_with_the_vault(bool folderHoldsFiles)
+    {
+        using var sync = Sync();
+        var folder = Folder(sync);
+        var changed = Path.Combine(_root, "changed.md");
+        if (folderHoldsFiles)
+            File("changed.md");
+        var gone = Path.Combine(_root, "gone.md");
+        _vault.ScanFolderAsync(folder.Path, Arg.Any<CancellationToken>()).Returns(new ScanResult
+        {
+            DetectedChanges = folderHoldsFiles ? [new ChangeDetectionResult { FilePath = changed, RecommendedAction = ChangeAction.Memorize }] : [],
+        });
+        _vault.ListAsync(Arg.Any<ProcessingStage?>(), Arg.Any<CancellationToken>()).Returns([VaultEntry.Create(gone, Path.Combine(_root, ".vault"))]);
+
+        _watcher.Failed(folder.Id);
+        await sync.DrainAsync(Ct);
+
+        await _vault.Received(folderHoldsFiles ? 1 : 0).MemorizeAsync(changed, Arg.Any<CancellationToken>());
+        await _vault.Received(folderHoldsFiles ? 1 : 0).RemoveAsync(gone, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_deleted_folder_removes_the_entries_under_it_and_no_others()
+    {
+        using var sync = Sync();
+        var folder = Folder(sync);
+        var inside = Path.Combine(_root, "docs", "deep", "a.md");
+        var sibling = Path.Combine(_root, "docs2", "b.md");
+        _vault.ListAsync(Arg.Any<ProcessingStage?>(), Arg.Any<CancellationToken>())
+            .Returns([VaultEntry.Create(inside, Path.Combine(_root, ".vault")), VaultEntry.Create(sibling, Path.Combine(_root, ".vault"))]);
+
+        _watcher.DeletedFolder(folder.Id, Path.Combine(_root, "docs"));
+        await sync.DrainAsync(Ct);
+
+        await _vault.Received(1).RemoveAsync(inside, Arg.Any<CancellationToken>());
+        await _vault.DidNotReceive().RemoveAsync(sibling, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task With_the_real_watcher_a_folder_is_followed_when_it_is_renamed_moved_away_and_moved_in()
+    {
+        var watched = Path.Combine(_root, "watched");
+        var outside = Path.Combine(_root, "outside");
+        var a = Path.Combine(watched, "a");
+        var b = Path.Combine(watched, "b");
+        File(Path.Combine("watched", "a", "note.md"));
+        File(Path.Combine("outside", "deep", "new.md"));
+        var entry = VaultEntry.Create(Path.Combine(b, "note.md"), Path.Combine(_root, ".vault"));
+        _vault.ListAsync(Arg.Any<ProcessingStage?>(), Arg.Any<CancellationToken>()).Returns([entry]);
+        _vault.MoveFolderAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new VaultFolderMoveResult());
+        using var watcher = new FileWatcherService(
+            NullLogger<FileWatcherService>.Instance, MsOptions.Create(new FileVaultOptions { DebounceDelayMs = 100 }));
+        using var sync = new WatchedFolderSync(watcher, _ => ValueTask.FromResult(new VaultLease(_vault, owner: null)));
+        await watcher.StartWatchingAsync(sync.GetOrAdd(WatchedFolder.Create(watched, autoMemorize: true, includePatterns: ["*.md"])), Ct);
+
+        Directory.Move(a, b);
+        await Eventually(() => _vault.Received(1).MoveFolderAsync(a, b, Arg.Any<CancellationToken>()));
+
+        Directory.Move(b, Path.Combine(_root, "away"));
+        await Eventually(() => _vault.Received(1).RemoveAsync(entry.SourcePath, Arg.Any<CancellationToken>()));
+
+        Directory.Move(outside, Path.Combine(watched, "in"));
+        await Eventually(() => _vault.Received(1).MemorizeAsync(Path.Combine(watched, "in", "deep", "new.md"), Arg.Any<CancellationToken>()));
+    }
+
+    private static async Task Eventually(Func<Task> received)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            try
+            {
+                await received();
+                return;
+            }
+            catch (NSubstitute.Exceptions.ReceivedCallsException) when (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50, Ct);
+            }
+        }
+    }
+
+    [Fact]
     public async Task With_the_real_watcher_a_file_saved_several_times_is_memorized_once()
     {
         // The debounce is long against the 30 ms between saves, so a slow runner does not split the burst in two.
@@ -281,8 +389,13 @@ public sealed class WatchedFolderSyncTests : IDisposable
         public event EventHandler<FileChangeEventArgs>? FileCreated;
         public event EventHandler<FileChangeEventArgs>? FileModified;
         public event EventHandler<FileChangeEventArgs>? FileDeleted;
+        public event EventHandler<FileChangeEventArgs>? FolderDeleted;
         public event EventHandler<FileRenamedEventArgs>? FileRenamed;
-        public event EventHandler<WatcherErrorEventArgs>? ErrorOccurred { add { } remove { } }
+        public event EventHandler<WatcherErrorEventArgs>? ErrorOccurred;
+
+        public void Failed(Guid folder) => ErrorOccurred?.Invoke(this, new WatcherErrorEventArgs { FolderId = folder });
+
+        public void DeletedFolder(Guid folder, string path) => FolderDeleted?.Invoke(this, new FileChangeEventArgs { FolderId = folder, FilePath = path });
 
         public void Created(Guid folder, string path) => FileCreated?.Invoke(this, new FileChangeEventArgs { FolderId = folder, FilePath = path });
 

@@ -21,6 +21,7 @@ public sealed partial class FileWatcherService : IFileWatcherService
     public event EventHandler<FileChangeEventArgs>? FileCreated;
     public event EventHandler<FileChangeEventArgs>? FileModified;
     public event EventHandler<FileChangeEventArgs>? FileDeleted;
+    public event EventHandler<FileChangeEventArgs>? FolderDeleted;
     public event EventHandler<FileRenamedEventArgs>? FileRenamed;
     public event EventHandler<WatcherErrorEventArgs>? ErrorOccurred;
 
@@ -57,9 +58,20 @@ public sealed partial class FileWatcherService : IFileWatcherService
                 InternalBufferSize = _options.WatcherBufferSize
             };
 
+            // Folders have a watcher of their own: once a folder is gone, nothing else tells its event from a file's.
+            var folderWatcher = folder.IsRecursive
+                ? new FileSystemWatcher(folder.Path)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.DirectoryName,
+                    InternalBufferSize = _options.WatcherBufferSize
+                }
+                : null;
+
             var context = new WatcherContext
             {
                 Watcher = watcher,
+                FolderWatcher = folderWatcher,
                 Folder = folder,
                 Info = new WatcherInfo
                 {
@@ -74,17 +86,24 @@ public sealed partial class FileWatcherService : IFileWatcherService
             watcher.Created += (s, e) => OnFileEvent(context, e.FullPath, FileEventType.Created);
             watcher.Changed += (s, e) => OnFileEvent(context, e.FullPath, FileEventType.Modified);
             watcher.Deleted += (s, e) => OnFileEvent(context, e.FullPath, FileEventType.Deleted);
-            watcher.Renamed += (s, e) => OnRenamedEvent(context, e.OldFullPath, e.FullPath);
+            watcher.Renamed += (s, e) => OnRenamedEvent(context, e.OldFullPath, e.FullPath, isFolder: false);
             watcher.Error += (s, e) => OnWatcherError(context, e.GetException());
+            if (folderWatcher is not null)
+            {
+                folderWatcher.Created += (s, e) => OnFolderCreated(context, e.FullPath);
+                folderWatcher.Deleted += (s, e) => OnFolderDeleted(context, e.FullPath);
+                folderWatcher.Renamed += (s, e) => OnRenamedEvent(context, e.OldFullPath, e.FullPath, isFolder: true);
+                folderWatcher.Error += (s, e) => OnWatcherError(context, e.GetException());
+            }
 
             if (_watchers.TryAdd(folder.Id, context))
             {
-                watcher.EnableRaisingEvents = true;
+                context.SetRaising(true);
                 LogStartedWatching(_logger, folder.Id, folder.Path, folder.IsRecursive);
             }
             else
             {
-                watcher.Dispose();
+                context.Dispose();
             }
         }
         catch (Exception ex)
@@ -106,8 +125,7 @@ public sealed partial class FileWatcherService : IFileWatcherService
     {
         if (_watchers.TryRemove(folderId, out var context))
         {
-            context.Watcher.EnableRaisingEvents = false;
-            context.Watcher.Dispose();
+            context.Dispose();
             LogStoppedWatching(_logger, folderId);
         }
 
@@ -207,7 +225,30 @@ public sealed partial class FileWatcherService : IFileWatcherService
         }
     }
 
-    private void OnRenamedEvent(WatcherContext context, string oldPath, string newPath)
+    // A folder moved in from outside brings its files without an event for each of them.
+    private void OnFolderCreated(WatcherContext context, string folderPath)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(folderPath, "*", SearchOption.AllDirectories))
+                OnFileEvent(context, file, FileEventType.Created);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Gone again, or not readable: whatever happens to it next has its own event.
+            LogFolderNotRead(_logger, ex, folderPath);
+        }
+    }
+
+    private void OnFolderDeleted(WatcherContext context, string folderPath)
+    {
+        context.Info.EventsReceived++;
+        context.Info.LastEventAt = DateTimeOffset.UtcNow;
+
+        FolderDeleted?.Invoke(this, new FileChangeEventArgs { FolderId = context.Folder.Id, FilePath = folderPath });
+    }
+
+    private void OnRenamedEvent(WatcherContext context, string oldPath, string newPath, bool isFolder)
     {
         context.Info.EventsReceived++;
         context.Info.LastEventAt = DateTimeOffset.UtcNow;
@@ -216,13 +257,17 @@ public sealed partial class FileWatcherService : IFileWatcherService
         {
             FolderId = context.Folder.Id,
             OldPath = oldPath,
-            NewPath = newPath
+            NewPath = newPath,
+            IsFolder = isFolder
         });
     }
 
     private void OnWatcherError(WatcherContext context, Exception exception)
     {
         LogWatcherError(_logger, exception, context.Folder.Id, context.Folder.Path);
+
+        // Restart first: a subscriber that catches up on the error must not race a watcher that is still off.
+        TryRestartWatcher(context);
 
         OnError(new WatcherErrorEventArgs
         {
@@ -231,18 +276,15 @@ public sealed partial class FileWatcherService : IFileWatcherService
             Exception = exception,
             ErrorMessage = exception.Message
         });
-
-        // Attempt to restart the watcher
-        TryRestartWatcher(context);
     }
 
     private void TryRestartWatcher(WatcherContext context)
     {
         try
         {
-            context.Watcher.EnableRaisingEvents = false;
+            context.SetRaising(false);
             Thread.Sleep(1000); // Brief pause before restart
-            context.Watcher.EnableRaisingEvents = true;
+            context.SetRaising(true);
             LogRestartedWatcher(_logger, context.Folder.Id);
         }
         catch (Exception ex)
@@ -284,8 +326,7 @@ public sealed partial class FileWatcherService : IFileWatcherService
 
         foreach (var context in _watchers.Values)
         {
-            context.Watcher.EnableRaisingEvents = false;
-            context.Watcher.Dispose();
+            context.Dispose();
         }
         _watchers.Clear();
 
@@ -322,6 +363,9 @@ public sealed partial class FileWatcherService : IFileWatcherService
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to restart watcher for folder {FolderId}")]
     private static partial void LogFailedToRestartWatcher(ILogger logger, Exception exception, Guid folderId);
 
+    [LoggerMessage(Level = LogLevel.Debug, Message = "New folder {Path} could not be listed")]
+    private static partial void LogFolderNotRead(ILogger logger, Exception exception, string path);
+
     [LoggerMessage(Level = LogLevel.Debug, Message = "File created: {FilePath}")]
     private static partial void LogFileCreated(ILogger logger, string filePath);
 
@@ -340,11 +384,25 @@ public sealed partial class FileWatcherService : IFileWatcherService
         Deleted
     }
 
-    private sealed class WatcherContext
+    private sealed class WatcherContext : IDisposable
     {
         public required FileSystemWatcher Watcher { get; init; }
+        public FileSystemWatcher? FolderWatcher { get; init; }
         public required WatchedFolder Folder { get; init; }
         public required WatcherInfo Info { get; init; }
+
+        public void SetRaising(bool on)
+        {
+            Watcher.EnableRaisingEvents = on;
+            if (FolderWatcher is not null)
+                FolderWatcher.EnableRaisingEvents = on;
+        }
+
+        public void Dispose()
+        {
+            Watcher.Dispose();
+            FolderWatcher?.Dispose();
+        }
     }
 
     private sealed class DebounceContext

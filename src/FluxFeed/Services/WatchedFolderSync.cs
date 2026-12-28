@@ -21,7 +21,8 @@ namespace FluxFeed.Services;
 /// deleted file is removed, a renamed file is moved (<see cref="IVault.MoveAsync"/> — nothing is extracted or embedded
 /// again) and a renamed folder moves every entry under it (<see cref="IVault.MoveFolderAsync"/>). A rename whose new
 /// name the folder's include/exclude patterns reject removes the entry; one whose old name was never tracked memorizes
-/// the file. Folders added without it only raise the watcher's events, as before.
+/// the file. A deleted folder removes every entry under it. After a watcher error, which can drop events, the folder is
+/// compared with the vault once. Folders added without it only raise the watcher's events, as before.
 /// </para>
 /// <para>
 /// Changes are applied one at a time, in the order they were reported, on a background loop; a failure is logged and
@@ -62,7 +63,9 @@ public sealed partial class WatchedFolderSync : IDisposable
         _watcher.FileCreated += OnFileCreated;
         _watcher.FileModified += OnFileModified;
         _watcher.FileDeleted += OnFileDeleted;
+        _watcher.FolderDeleted += OnFolderDeleted;
         _watcher.FileRenamed += OnFileRenamed;
+        _watcher.ErrorOccurred += OnWatcherError;
         _loop = Task.Run(() => RunAsync(_stopping.Token));
     }
 
@@ -99,7 +102,12 @@ public sealed partial class WatchedFolderSync : IDisposable
 
     private void OnFileDeleted(object? sender, FileChangeEventArgs e) => Enqueue(ChangeKind.Delete, e.FolderId, e.FilePath);
 
-    private void OnFileRenamed(object? sender, FileRenamedEventArgs e) => Enqueue(ChangeKind.Rename, e.FolderId, e.NewPath, e.OldPath);
+    private void OnFolderDeleted(object? sender, FileChangeEventArgs e) => Enqueue(ChangeKind.DeleteFolder, e.FolderId, e.FilePath);
+
+    private void OnFileRenamed(object? sender, FileRenamedEventArgs e) =>
+        Enqueue(e.IsFolder ? ChangeKind.RenameFolder : ChangeKind.Rename, e.FolderId, e.NewPath, e.OldPath);
+
+    private void OnWatcherError(object? sender, WatcherErrorEventArgs e) => Enqueue(ChangeKind.CatchUp, e.FolderId, e.FolderPath);
 
     private void Enqueue(ChangeKind kind, Guid folderId, string path, string? oldPath = null)
     {
@@ -169,21 +177,99 @@ public sealed partial class WatchedFolderSync : IDisposable
 
                 break;
 
-            case ChangeKind.Rename:
+            case ChangeKind.DeleteFolder:
+                if (!Directory.Exists(change.Path))
+                {
+                    await RemoveMissingUnderAsync(vault, change.Path, ct).ConfigureAwait(false);
+                }
+
+                break;
+
+            case ChangeKind.Rename when !Directory.Exists(change.Path):
                 await ApplyRenameAsync(vault, folder, change.OldPath!, change.Path, ct).ConfigureAwait(false);
                 break;
+
+            case ChangeKind.Rename:
+            case ChangeKind.RenameFolder:
+                await ApplyFolderRenameAsync(vault, change.OldPath!, change.Path, ct).ConfigureAwait(false);
+                break;
+
+            case ChangeKind.CatchUp:
+                await CatchUpAsync(vault, folder, ct).ConfigureAwait(false);
+                break;
+        }
+    }
+
+    // What the events would have done, for events that may have been dropped. Unchanged files are skipped by their hash.
+    private async Task CatchUpAsync(IVault vault, WatchedFolder folder, CancellationToken ct)
+    {
+        var scan = await vault.ScanFolderAsync(folder.Path, ct).ConfigureAwait(false);
+        var memorized = 0;
+        foreach (var change in scan.DetectedChanges.Where(c => c.RecommendedAction == ChangeAction.Memorize))
+        {
+            try
+            {
+                await vault.MemorizeAsync(change.FilePath, ct).ConfigureAwait(false);
+                memorized++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                LogChangeFailed(_logger, ex, nameof(ChangeKind.CatchUp), change.FilePath);
+            }
+        }
+
+        // A share that dropped raises an error too, and its files are not deleted.
+        if (VaultManager.HoldReasonOf(folder) is null)
+        {
+            await RemoveMissingUnderAsync(vault, folder.Path, ct).ConfigureAwait(false);
+        }
+
+        LogCaughtUp(_logger, folder.Path, memorized);
+    }
+
+    private async Task RemoveMissingUnderAsync(IVault vault, string folderPath, CancellationToken ct)
+    {
+        var prefix = VaultManager.FolderPrefix(folderPath);
+        var missing = (await vault.ListAsync(ct: ct).ConfigureAwait(false))
+            .Select(e => e.SourcePath)
+            .Where(path => VaultManager.IsUnderFolder(path, prefix) && !File.Exists(path))
+            .ToList();
+        foreach (var path in missing)
+        {
+            await vault.RemoveAsync(path, ct).ConfigureAwait(false);
+            LogApplied(_logger, "remove", path);
+        }
+    }
+
+    private async Task ApplyFolderRenameAsync(IVault vault, string oldPath, string newPath, CancellationToken ct)
+    {
+        var moved = await vault.MoveFolderAsync(oldPath, newPath, ct).ConfigureAwait(false);
+        var count = moved.Moved.Count;
+        foreach (var delay in MoveRetryDelays)
+        {
+            if (moved.Errors.Count == 0)
+                break;
+
+            // A job for a file is still queued or running: the ones that moved are gone from the old folder, so ask again.
+            await Task.Delay(delay, ct).ConfigureAwait(false);
+            moved = await vault.MoveFolderAsync(oldPath, newPath, ct).ConfigureAwait(false);
+            count += moved.Moved.Count;
+        }
+
+        LogFolderMoved(_logger, oldPath, newPath, count, moved.Errors.Count);
+        foreach (var error in moved.Errors)
+        {
+            LogMoveFellBack(_logger, error.Exception, error.SourcePath, error.DestinationPath);
+            await vault.RemoveAsync(error.SourcePath, ct).ConfigureAwait(false);
+            if (File.Exists(error.DestinationPath))
+            {
+                await vault.MemorizeAsync(error.DestinationPath, ct).ConfigureAwait(false);
+            }
         }
     }
 
     private async Task ApplyRenameAsync(IVault vault, WatchedFolder folder, string oldPath, string newPath, CancellationToken ct)
     {
-        if (Directory.Exists(newPath))
-        {
-            var moved = await vault.MoveFolderAsync(oldPath, newPath, ct).ConfigureAwait(false);
-            LogFolderMoved(_logger, oldPath, newPath, moved.Moved.Count, moved.Errors.Count);
-            return;
-        }
-
         var tracked = await vault.GetAsync(oldPath, ct).ConfigureAwait(false) is not null;
         var wanted = folder.ShouldIncludeFile(newPath);
 
@@ -239,7 +325,9 @@ public sealed partial class WatchedFolderSync : IDisposable
         _watcher.FileCreated -= OnFileCreated;
         _watcher.FileModified -= OnFileModified;
         _watcher.FileDeleted -= OnFileDeleted;
+        _watcher.FolderDeleted -= OnFolderDeleted;
         _watcher.FileRenamed -= OnFileRenamed;
+        _watcher.ErrorOccurred -= OnWatcherError;
         _changes.Writer.TryComplete();
         _stopping.Cancel();
         try
@@ -257,7 +345,10 @@ public sealed partial class WatchedFolderSync : IDisposable
     {
         Upsert,
         Delete,
+        DeleteFolder,
         Rename,
+        RenameFolder,
+        CatchUp,
         Barrier,
     }
 
@@ -269,8 +360,11 @@ public sealed partial class WatchedFolderSync : IDisposable
     [LoggerMessage(Level = LogLevel.Information, Message = "Watched folder sync: folder {OldPath} -> {NewPath}, {Moved} entries moved, {Errors} failed")]
     private static partial void LogFolderMoved(ILogger logger, string oldPath, string newPath, int moved, int errors);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Watched folder sync: compared {Path} with the vault after a watcher error, {Memorized} files memorized")]
+    private static partial void LogCaughtUp(ILogger logger, string path, int memorized);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Watched folder sync: move {OldPath} -> {NewPath} refused; removing and memorizing instead")]
-    private static partial void LogMoveFellBack(ILogger logger, Exception exception, string oldPath, string newPath);
+    private static partial void LogMoveFellBack(ILogger logger, Exception? exception, string oldPath, string newPath);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Watched folder sync: {Kind} {Path} failed")]
     private static partial void LogChangeFailed(ILogger logger, Exception exception, string kind, string path);
