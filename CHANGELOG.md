@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.66.0] - 2026-12-29
 
 ### Fixed
 - **Renaming, deleting or moving a folder inside a watched folder reaches the vault.** The watcher did not listen for folder
@@ -25,6 +25,7 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ### Dependencies
 - Re-pinned sibling package(s) `FluxGuard.Remote` 0.32.0 -> 0.33.0.
+- Re-pinned sibling package(s) `FileFlux` 0.76.0 -> 0.77.0, `FluxIndex.Core` 0.118.0 -> 0.119.0, `FluxIndex.Storage.SQLite` 0.118.0 -> 0.119.0.
 
 ## [0.65.1] - 2026-12-28
 
