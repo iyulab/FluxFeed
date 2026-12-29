@@ -18,6 +18,9 @@ Releases before 0.28.0 predate this file — see the git history.
 - **The user's git settings no longer stop the vault.** With commit signing or a shared commit hook in the global git
   configuration every commit failed, and with it the indexing; a global ignore file could leave vault files out of the history.
   Every git call of the vault now sets its own values. Existing vaults need nothing.
+- **A git that is slow to start is no longer taken for a missing one.** On a busy machine `git --version` can need more than five
+  seconds; the vault then reported that git could not be started, or with `AllowMissingGit` kept no history, until the application
+  was restarted.
 
 ### Changed
 - **Breaking: `IFileWatcherService` has a `FolderDeleted` event**, and `FileRenamedEventArgs` an `IsFolder`. `ErrorOccurred` is raised after the watcher

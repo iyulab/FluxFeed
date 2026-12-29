@@ -20,6 +20,9 @@ public sealed partial class GitService : IGitService
     private readonly bool _allowMissingGit;
     private bool? _isAvailable;
 
+    /// <summary>How long the first call waits for <c>git --version</c> to report a failure.</summary>
+    internal TimeSpan ProbeWait { get; init; } = TimeSpan.FromSeconds(5);
+
     // The vault's history is the library's own record, so the user's git policy does not apply to it: a signing key that is
     // missing or asks for a passphrase, a shared commit hook, a global ignore file or safecrlf would fail the commit or
     // leave files out. Given on every call, so vaults created earlier are covered too. The hooks folder does not exist.
@@ -237,8 +240,20 @@ public sealed partial class GitService : IGitService
                 CreateNoWindow = true
             };
             using var process = Process.Start(psi);
-            process?.WaitForExit(5000);
-            _isAvailable = process?.ExitCode == 0;
+            if (process is null)
+            {
+                _isAvailable = false;
+            }
+            else if (process.WaitForExit(ProbeWait))
+            {
+                _isAvailable = process.ExitCode == 0;
+            }
+            else
+            {
+                // It started, so git is there: a busy machine is slow to answer, and this result is kept for good.
+                _isAvailable = true;
+                StopProbe(process);
+            }
         }
         catch
         {
@@ -260,6 +275,18 @@ public sealed partial class GitService : IGitService
         }
 
         return _isAvailable.Value;
+    }
+
+    private static void StopProbe(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
+        {
+            // It ended in the meantime, or cannot be stopped: the probe has no effect either way.
+        }
     }
 
     private async Task<string> RunGitAsync(string workingDirectory, string arguments, CancellationToken ct)

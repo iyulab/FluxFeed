@@ -145,6 +145,53 @@ public class GitServiceTests : IDisposable
         _log.Warnings.Should().ContainSingle(because: "the opt-in degraded mode announces itself exactly once");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_git_that_is_slow_to_answer_is_not_a_missing_git(bool allowMissingGit)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_repoDir);
+        var git = NewGit(await WriteGitAsync("slow", OperatingSystem.IsWindows()
+            ? "@ping -n 30 127.0.0.1 >nul"
+            : "#!/bin/sh\nsleep 30\n", ct), allowMissingGit);
+
+        git.IsAvailable.Should().BeTrue();
+        _log.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_git_that_answers_with_a_failure_is_a_missing_git()
+    {
+        // The placeholder some systems install in its place starts, and fails.
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_repoDir);
+        var git = NewGit(await WriteGitAsync("broken", OperatingSystem.IsWindows()
+            ? "@exit /b 1"
+            : "#!/bin/sh\nexit 1\n", ct), allowMissingGit: true, probeWait: TimeSpan.FromSeconds(60));
+
+        git.IsAvailable.Should().BeFalse();
+    }
+
+    private GitService NewGit(string executable, bool allowMissingGit, TimeSpan? probeWait = null) =>
+        new(_log, Microsoft.Extensions.Options.Options.Create(new FluxFeed.Options.FileVaultOptions
+        {
+            GitExecutablePath = executable,
+            AllowMissingGit = allowMissingGit
+        }))
+        {
+            ProbeWait = probeWait ?? TimeSpan.FromMilliseconds(200)
+        };
+
+    private async Task<string> WriteGitAsync(string name, string script, CancellationToken ct)
+    {
+        var path = Path.Combine(_repoDir, OperatingSystem.IsWindows() ? name + ".cmd" : name);
+        await File.WriteAllTextAsync(path, script, ct);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return path;
+    }
+
     /// <summary>Captures warnings so tests can assert that a normal path stays silent.</summary>
     private sealed class RecordingLogger : Microsoft.Extensions.Logging.ILogger<GitService>
     {
