@@ -23,6 +23,9 @@ Releases before 0.28.0 predate this file — see the git history.
 - **Breaking: `IFileWatcherService` has a `FolderDeleted` event**, and `FileRenamedEventArgs` an `IsFolder`. `ErrorOccurred` is raised after the watcher
   was started again (before: one second earlier, while it was off). **Migration**: an own implementation of the interface adds the event.
 
+### Dependencies
+- Re-pinned sibling package(s) `FluxGuard.Remote` 0.32.0 -> 0.33.0.
+
 ## [0.65.1] - 2026-12-28
 
 ### Dependencies
