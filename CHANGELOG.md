@@ -10,6 +10,7 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ### Dependencies
 - Re-pinned sibling package(s) `FluxIndex.Core` 0.119.0 -> 0.120.0, `FluxIndex.Storage.SQLite` 0.119.0 -> 0.120.0.
+- Re-pinned sibling package(s) `FluxIndex.Core` 0.120.0 -> 0.121.0, `FluxIndex.Storage.SQLite` 0.120.0 -> 0.121.0.
 
 ## [0.66.0] - 2026-12-29
 
