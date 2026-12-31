@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.67.0] - 2026-12-31
 
 ### Added
 - **The front matter of a Markdown file is on the entry and on every chunk.** `VaultEntry.DocumentProperties` holds each key with its values; a chunk carries
