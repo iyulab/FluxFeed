@@ -1,5 +1,6 @@
 using FluxIndex.Core.Domain.ValueObjects;
 using FluxIndex.Core.Application.Services;
+using FluxIndex.Core.Application.Services.KeywordSearch;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FluxGuard.Remote.RAG;
@@ -371,9 +372,9 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// FluxFeed's revision of what it derives from an extraction (the content spans file, the image manifest's
     /// fields). Raise it when that changes, so entries extracted before the change read as outdated
     /// (<see cref="ExtractionIdentity.PipelineRevision"/>). 1: spans + image page numbers (0.42.0). 2: the tables file
-    /// (extracted.tables.json, 0.45.0).
+    /// (extracted.tables.json, 0.45.0). 3: the document's own properties (0.67.0).
     /// </summary>
-    internal const int ExtractionPipelineRevision = 2;
+    internal const int ExtractionPipelineRevision = 3;
 
     /// <inheritdoc/>
     public ExtractionIdentity? CurrentExtractionIdentity =>
@@ -639,6 +640,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         IReadOnlyList<string>? extractionWarnings = null;
         IReadOnlyList<ContentSpan>? extractionSpans = null;
         IReadOnlyList<TableArtifact>? extractionTables = null;
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? documentProperties = null;
 
         if (_extractor != null)
         {
@@ -648,6 +650,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
             extractionWarnings = result.Warnings;
             extractionSpans = result.Spans;
             extractionTables = result.Tables;
+            documentProperties = result.DocumentProperties;
 
             // Identity and alt text come from the extractor as-is. Stored even when there are none: the manifest
             // describes this extraction, and a re-extraction that finds no images must not keep the previous ones.
@@ -673,7 +676,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
         // Update entry to Extracted stage, carrying the extractor's structured diagnostics so a
         // legitimate 0-chunk outcome (scanned/blank document) is explainable downstream instead of
         // looking like a silent success.
-        entry.MarkExtracted(contentHash, extractionHints, extractionWarnings, CurrentExtractionIdentity);
+        entry.MarkExtracted(contentHash, extractionHints, extractionWarnings, CurrentExtractionIdentity, documentProperties);
         entry.SetPendingEnrichment((entry.PendingEnrichment & ~ExtractionStages) | deferred);
         entry.SaveMetadata();
 
@@ -951,6 +954,16 @@ public sealed partial class VaultPipeline : IVaultPipeline
     /// (<c>"Installation &gt; Linux"</c>) — present when the document has headings above the chunk.
     /// </summary>
     public const string HeadingPathMetadataKey = "heading_path";
+
+    /// <summary>
+    /// What precedes a key of the document's own (<see cref="VaultEntry.DocumentProperties"/>) in its chunks' metadata:
+    /// <c>kind: weekly</c> in the front matter is <c>doc_kind</c>. The prefix keeps a document from setting a key searches are
+    /// scoped by.
+    /// </summary>
+    public const string DocumentPropertyMetadataPrefix = "doc_";
+
+    /// <summary>The longest value of a document property, in characters, that its chunks carry; a longer one stays on the entry.</summary>
+    internal const int MaxDocumentPropertyLength = 512;
 
     /// <summary>
     /// Metadata key holding what a chunk holds: <see cref="TableChunkKind"/>, <see cref="ImageDescriptionChunkKind"/>, or
@@ -1636,12 +1649,31 @@ public sealed partial class VaultPipeline : IVaultPipeline
         chunk.Metadata["file_name"] = entry.FileName;
         if (!string.IsNullOrEmpty(_options.VaultId))
             chunk.Metadata["vault_id"] = _options.VaultId;
+        ApplyDocumentProperties(chunk.Metadata, entry.DocumentProperties);
 
         if (extraMetadata == null)
             return;
 
         foreach (var (key, value) in extraMetadata)
             chunk.Metadata[key] = value;
+    }
+
+    /// <summary>
+    /// The document's own properties on a chunk: each under the prefix, one value as text and several as a list, and the title
+    /// also as <c>title</c>, the field the keyword index scores by default.
+    /// </summary>
+    internal static void ApplyDocumentProperties(
+        Dictionary<string, object> metadata, IReadOnlyDictionary<string, IReadOnlyList<string>>? properties)
+    {
+        foreach (var (key, values) in properties ?? new Dictionary<string, IReadOnlyList<string>>())
+        {
+            if (values.Count == 0 || values.Sum(v => v.Length) > MaxDocumentPropertyLength)
+                continue;
+
+            metadata[DocumentPropertyMetadataPrefix + key] = values.Count == 1 ? values[0] : values.ToList();
+            if (key.Equals(KeywordFieldOptions.TitleKey, StringComparison.OrdinalIgnoreCase))
+                metadata[KeywordFieldOptions.TitleKey] = string.Join(", ", values);
+        }
     }
 
     /// <summary>
@@ -3229,6 +3261,12 @@ public sealed class ExtractionResult
     /// chunks holding their rows to them (<c>table_id</c>). Null when the extractor found none.
     /// </summary>
     public IReadOnlyList<TableArtifact>? Tables { get; init; }
+
+    /// <summary>
+    /// What the document says about itself, each key with its values — the YAML front matter of a Markdown file. The pipeline keeps
+    /// them on the entry (<see cref="VaultEntry.DocumentProperties"/>) and puts them on every chunk. Null when it says nothing.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? DocumentProperties { get; init; }
 }
 
 /// <summary>

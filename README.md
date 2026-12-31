@@ -249,6 +249,15 @@ unchanged; after a hand edit the chunks are indexed without a location (and a wa
 re-extraction. A custom `IChunker` receives the spans as `ChunkAsync(content, spans, options, ct)` and returns
 `ContentChunk`s with a `Location`.
 
+### What a document says about itself
+
+The YAML front matter of a Markdown file is on the entry (`VaultEntry.DocumentProperties`, each key with its values) and on every
+chunk, under `VaultPipeline.DocumentPropertyMetadataPrefix`: `kind: weekly` is `doc_kind`, so a search can filter by it and
+`KeywordFieldOptions` can score it. A list (`tags: [a, b]`) stays a list, and a filter on one element matches. The prefix is there so
+that a document cannot set a key your searches are scoped by. `title` is also written as `title`, which the keyword index scores by
+default. A value longer than 512 characters stays on the entry only. An `IExtractor` of your own fills
+`ExtractionResult.DocumentProperties`.
+
 ### Re-indexing: chunk identity, swap, rollback
 
 Every chunk is indexed under an id derived from what it is — the entry's path hash plus the passage

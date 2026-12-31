@@ -109,7 +109,8 @@ public sealed partial class FileFluxExtractor : IExtractor
                 Hints = hints,
                 Warnings = warnings,
                 Spans = spans,
-                Tables = tables
+                Tables = tables,
+                DocumentProperties = ToDocumentProperties(result.Refined?.Metadata.CustomProperties)
             };
         }
         catch (Exception ex)
@@ -117,6 +118,27 @@ public sealed partial class FileFluxExtractor : IExtractor
             LogExtractionFailed(_logger, ex, sourcePath);
             throw;
         }
+    }
+
+    /// <summary>
+    /// FileFlux's custom properties of a document (its front matter), the ones that are text or a list of text; null when there are none.
+    /// </summary>
+    internal static Dictionary<string, IReadOnlyList<string>>? ToDocumentProperties(IReadOnlyDictionary<string, object>? custom)
+    {
+        Dictionary<string, IReadOnlyList<string>>? properties = null;
+        foreach (var (key, value) in custom ?? new Dictionary<string, object>())
+        {
+            IReadOnlyList<string>? values = value switch
+            {
+                string text => [text],
+                IEnumerable<string> list => [.. list],
+                _ => null,
+            };
+            if (values is { Count: > 0 })
+                (properties ??= [])[key] = values;
+        }
+
+        return properties;
     }
 
     /// <summary>The <c>ImageInfo.Properties</c> key FileFlux records the text's name for an image under.</summary>

@@ -8,10 +8,13 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ## [Unreleased]
 
+### Added
+- **The front matter of a Markdown file is on the entry and on every chunk.** `VaultEntry.DocumentProperties` holds each key with its values; a chunk carries
+  them as `doc_<key>` (`kind: weekly` is `doc_kind`), so searches can filter by them. `title` is also written as `title`, which the keyword index scores by
+  default. Files extracted before need a new extraction; `FileVaultOptions.Reextraction` does it on refresh.
+
 ### Dependencies
-- Re-pinned sibling package(s) `FluxIndex.Core` 0.119.0 -> 0.120.0, `FluxIndex.Storage.SQLite` 0.119.0 -> 0.120.0.
-- Re-pinned sibling package(s) `FluxIndex.Core` 0.120.0 -> 0.121.0, `FluxIndex.Storage.SQLite` 0.120.0 -> 0.121.0.
-- Re-pinned sibling package(s) `FileFlux` 0.77.0 -> 0.78.0.
+- Re-pinned sibling package(s) `FluxIndex.Core` 0.119.0 -> 0.122.0, `FluxIndex.Storage.SQLite` 0.119.0 -> 0.122.0, `FileFlux` 0.77.0 -> 0.79.0.
 
 ## [0.66.0] - 2026-12-29
 

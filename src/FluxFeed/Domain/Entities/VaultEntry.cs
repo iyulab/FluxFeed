@@ -158,6 +158,13 @@ public sealed class VaultEntry
     public IReadOnlyList<string>? ExtractionWarnings { get; private set; }
 
     /// <summary>
+    /// What the document says about itself — the YAML front matter of a Markdown file — each key with its values. Every chunk of
+    /// the document carries them (<c>VaultPipeline.DocumentPropertyMetadataPrefix</c>). Null when it says nothing; replaced on
+    /// every re-extraction.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? DocumentProperties { get; private set; }
+
+    /// <summary>
     /// Which extractor made this entry's extraction artifacts (<c>extracted.md</c>, the content spans, the image
     /// manifest), and FluxFeed's pipeline revision at the time. Null for an entry extracted before identities were
     /// recorded, or by an extractor that reports none. Replaced on every extraction; a refresh that does not
@@ -269,6 +276,7 @@ public sealed class VaultEntry
                 EmbeddedIdentity = meta.EmbeddedIdentity,
                 ExtractionHints = meta.ExtractionHints is { Count: > 0 } ? meta.ExtractionHints : null,
                 ExtractionWarnings = meta.ExtractionWarnings is { Count: > 0 } ? meta.ExtractionWarnings : null,
+                DocumentProperties = meta.DocumentProperties is { Count: > 0 } ? meta.DocumentProperties : null,
                 ExtractedBy = meta.ExtractedBy,
                 PendingEnrichment = meta.PendingEnrichment,
                 SyncStatus = meta.SyncStatus,
@@ -341,11 +349,13 @@ public sealed class VaultEntry
     /// </param>
     /// <param name="extractionWarnings">Extractor warnings (see <see cref="ExtractionWarnings"/>).</param>
     /// <param name="extractedBy">Which extractor made this extraction (see <see cref="ExtractedBy"/>); null when unknown.</param>
+    /// <param name="documentProperties">What the document says about itself (see <see cref="DocumentProperties"/>).</param>
     public void MarkExtracted(
         ContentHash contentHash,
         IReadOnlyDictionary<string, string>? extractionHints = null,
         IReadOnlyList<string>? extractionWarnings = null,
-        ExtractionIdentity? extractedBy = null)
+        ExtractionIdentity? extractedBy = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? documentProperties = null)
     {
         ExtractedBy = extractedBy;
         Stage = ProcessingStage.Extracted;
@@ -355,6 +365,7 @@ public sealed class VaultEntry
         FirstError = null;
         ExtractionHints = extractionHints is { Count: > 0 } ? extractionHints : null;
         ExtractionWarnings = extractionWarnings is { Count: > 0 } ? extractionWarnings : null;
+        DocumentProperties = documentProperties is { Count: > 0 } ? documentProperties : null;
     }
 
     /// <summary>
@@ -452,6 +463,7 @@ public sealed class VaultEntry
         // Diagnostics describe a completed extraction; nothing has been extracted at Source stage.
         ExtractionHints = null;
         ExtractionWarnings = null;
+        DocumentProperties = null;
         ExtractedBy = null;
     }
 
@@ -573,6 +585,7 @@ public sealed class VaultEntry
             EmbeddedIdentity = EmbeddedIdentity,
             ExtractionHints = ExtractionHints?.ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
             ExtractionWarnings = ExtractionWarnings?.ToList(),
+            DocumentProperties = DocumentProperties?.ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
             ExtractedBy = ExtractedBy,
             PendingEnrichment = PendingEnrichment,
             SyncStatus = SyncStatus,
@@ -708,6 +721,7 @@ public sealed class VaultEntry
         // Extraction diagnostics (opaque pass-through from the extractor).
         public Dictionary<string, string>? ExtractionHints { get; set; }
         public List<string>? ExtractionWarnings { get; set; }
+        public Dictionary<string, IReadOnlyList<string>>? DocumentProperties { get; set; }
         public ExtractionIdentity? ExtractedBy { get; set; }
         public EnrichmentStages PendingEnrichment { get; set; }
 

@@ -147,6 +147,35 @@ public sealed class VaultPipelineSourceLocationTests : IDisposable
     }
 
     [Fact]
+    public async Task Memorize_ChunksCarryWhatTheDocumentSaysAboutItself_AndFollowItWhenItChanges()
+    {
+        const string body = "\n---\n\n# Report\n\nReceived seven items this week.\n";
+        var path = Path.Combine(_testDir, "report.md");
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(path, "---\nkind: weekly\ntitle: Week 47\ntags: [ops, north]\nvault_id: other\nnote: " + new string('n', 600) + body, ct);
+        var pipeline = CreatePipeline(new FileFluxExtractor(_fileFlux.GetRequiredService<IDocumentProcessorFactory>(), NullLogger<FileFluxExtractor>.Instance));
+        var entry = VaultEntry.Create(path, _vaultDir);
+
+        await pipeline.MemorizeAsync(entry, SmallChunks, ct);
+
+        var metadata = _stored.Should().ContainSingle().Which.Metadata!;
+        metadata["doc_kind"].Should().Be("weekly");
+        metadata["title"].Should().Be("Week 47");
+        metadata["doc_tags"].Should().BeAssignableTo<IEnumerable<string>>().Which.Should().Equal("ops", "north");
+        metadata.Should().NotContainKey("vault_id", "a document cannot set the key a tenant is scoped by");
+        metadata.Should().NotContainKey("doc_note", "a long value stays on the entry");
+        VaultEntry.Load(entry.EntryPath, _vaultDir)!.DocumentProperties!["note"].Should().ContainSingle().Which.Should().HaveLength(600);
+
+        _stored.Clear();
+        await File.WriteAllTextAsync(path, "---\nkind: monthly" + body, ct);
+        await pipeline.MemorizeAsync(entry, SmallChunks, ct);
+
+        metadata = _stored.Should().ContainSingle().Which.Metadata!;
+        metadata["doc_kind"].Should().Be("monthly");
+        metadata.Should().NotContainKeys("title", "doc_tags");
+    }
+
+    [Fact]
     public async Task Memorize_ChunksCarryThePageTheyCameFrom()
     {
         var (text, spans) = TwoPages();
