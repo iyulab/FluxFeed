@@ -6,6 +6,11 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [Unreleased]
+
+### Dependencies
+- Re-pinned sibling package(s) `FluxIndex.Core` 0.122.0 -> 0.123.0, `FluxIndex.Storage.SQLite` 0.122.0 -> 0.123.0.
+
 ## [0.67.0] - 2026-12-31
 
 ### Added
