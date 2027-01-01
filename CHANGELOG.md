@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.69.0] - 2027-01-01
 
 ### Added
 - **`FileVaultOptions.IncludeHiddenContent` indexes what an Office document hides** (text, sheets, rows, columns, slides). Off by default, as before: hidden
@@ -17,6 +17,9 @@ Releases before 0.28.0 predate this file — see the git history.
   went on returning its text like any other. `SearchAsync` and `FindSimilarEntriesAsync` now leave out entries marked `SyncStatus.SourceDeleted`, and entries
   being removed, before the legs run. The index rows stay, so a file that comes back is found after the next sync without being embedded again.
   Migration: set `IncludeDeletedSources` on the search options to get them as before.
+- **Breaking (observed output): what is read from Excel files and where English text is cut changes (FileFlux 0.81).** A hidden row no longer drops its whole
+  sheet, rows that a filter leaves out of view are indexed, hidden columns are left out like hidden rows, and an English sentence that ends with a bracket, a
+  quote or `%` ends there. Migration: refresh with re-extraction; set `IncludeHiddenContent` to index hidden sheets, rows and columns.
 
 ### Fixed
 - **A restart no longer removes entries whose source file was missing.** On start the queue worker queued the removal of every entry marked
