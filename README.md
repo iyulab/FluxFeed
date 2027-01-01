@@ -239,6 +239,10 @@ are not judged. Where the new vectors go is the vector store's naming: a store t
 model (sqlite-vec, Qdrant `ModelFingerprint`) gets the new model its own; a Qdrant `Fixed` collection refuses another model
 (`EmbeddingModelMismatchException`) — clear it, or switch to `ModelFingerprint`, before re-embedding.
 
+The same holds for FluxIndex's `HeadingEmbeddingService` (`services.AddHeadingEmbedding()` after the embedder), which embeds each
+chunk with its title and headings while the stored text stays the chunk: turning it on is another identity, so the next sync
+re-embeds the stored text.
+
 ### Where a hit came from
 
 With the FileFlux extractor, each text chunk records where it came from in its source, as search-hit metadata:
@@ -255,7 +259,8 @@ The YAML front matter of a Markdown file is on the entry (`VaultEntry.DocumentPr
 chunk, under `VaultPipeline.DocumentPropertyMetadataPrefix`: `kind: weekly` is `doc_kind`, so a search can filter by it and
 `KeywordFieldOptions` can score it. A list (`tags: [a, b]`) stays a list, and a filter on one element matches. The prefix is there so
 that a document cannot set a key your searches are scoped by. `title` is also written as `title`, which the keyword index scores by
-default. A value longer than 512 characters stays on the entry only. An `IExtractor` of your own fills
+default; where the front matter names none, and for other formats, it is the document's own title (Office and PDF properties, the HTML `title`, or the
+only level-1 heading), never the file name. A value longer than 512 characters stays on the entry only. An `IExtractor` of your own fills
 `ExtractionResult.DocumentProperties`.
 
 ### Re-indexing: chunk identity, swap, rollback

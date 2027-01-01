@@ -49,16 +49,6 @@ public sealed partial class FluxIndexMemorizer
         var documentId = entry.FilepathHash;
         var documentChunks = new List<DocumentChunk>();
 
-        // Generate embeddings for all chunks
-        var embeddings = await _embeddingService.GenerateEmbeddingsBatchAsync(chunks, ct);
-        var embeddingList = embeddings.ToList();
-
-        if (embeddingList.Count != chunks.Count)
-        {
-            throw new InvalidOperationException(
-                $"Embedding count mismatch: expected {chunks.Count}, got {embeddingList.Count}");
-        }
-
         // Create DocumentChunk entities, keyed the same way VaultPipeline keys its chunks so that a
         // re-memorize through either path lands on the same rows.
         var chunkIds = ChunkIdentity.ForTexts(documentId, chunks);
@@ -71,16 +61,26 @@ public sealed partial class FluxIndexMemorizer
                 totalChunks: chunks.Count);
             chunk.Id = chunkIds[i];
 
-            chunk.SetEmbedding(embeddingList[i]);
-
             // Add metadata from vault entry
             chunk.Metadata ??= new Dictionary<string, object>();
             chunk.Metadata["source_path"] = entry.SourcePath;
             chunk.Metadata["filepath_hash"] = entry.FilepathHash;
             chunk.Metadata["file_name"] = entry.FileName;
+            VaultPipeline.ApplyDocumentProperties(chunk.Metadata, entry.DocumentProperties);
 
             documentChunks.Add(chunk);
         }
+
+        var embeddingList = (await _embeddingService.GenerateEmbeddingsBatchAsync(
+            documentChunks.Select(c => _embeddingService.GetChunkText(c)).ToList(), ct)).ToList();
+        if (embeddingList.Count != chunks.Count)
+        {
+            throw new InvalidOperationException(
+                $"Embedding count mismatch: expected {chunks.Count}, got {embeddingList.Count}");
+        }
+
+        for (var i = 0; i < documentChunks.Count; i++)
+            documentChunks[i].SetEmbedding(embeddingList[i]);
 
         // The store keeps the revision each vector was computed in only when the writer records it.
         _embeddingService.StampVectorSpace(documentChunks);

@@ -2762,7 +2762,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
 
         if (changed.Count > 0)
         {
-            var embeddingList = (await _embeddingService!.GenerateEmbeddingsBatchAsync(changed.Select(c => c.Content).ToList(), ct)).ToList();
+            var embeddingList = (await _embeddingService!.GenerateEmbeddingsBatchAsync(changed.Select(c => _embeddingService.GetChunkText(c)).ToList(), ct)).ToList();
             if (embeddingList.Count != changed.Count)
             {
                 throw new InvalidOperationException(
@@ -2854,7 +2854,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
             }
 
             // Embed single chunk
-            chunk.SetEmbedding(await _embeddingService!.GenerateEmbeddingAsync(chunks[i].Content, ct));
+            chunk.SetEmbedding(await _embeddingService!.GenerateEmbeddingAsync(_embeddingService.GetChunkText(chunk), ct));
             _embeddingService.StampVectorSpace([chunk]);
             counters.ReEmbedded++;
 

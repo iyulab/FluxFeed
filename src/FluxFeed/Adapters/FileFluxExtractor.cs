@@ -4,6 +4,7 @@ using FileFlux.Core;
 using FluxFeed.Domain.ValueObjects;
 using FluxFeed.Interfaces;
 using FluxFeed.Services;
+using FluxIndex.Core.Application.Services.KeywordSearch;
 using Microsoft.Extensions.Logging;
 
 namespace FluxFeed.Adapters;
@@ -110,7 +111,7 @@ public sealed partial class FileFluxExtractor : IExtractor
                 Warnings = warnings,
                 Spans = spans,
                 Tables = tables,
-                DocumentProperties = ToDocumentProperties(result.Refined?.Metadata.CustomProperties)
+                DocumentProperties = ToDocumentProperties(result.Refined?.Metadata.CustomProperties, result.Refined?.Metadata.Title)
             };
         }
         catch (Exception ex)
@@ -121,9 +122,11 @@ public sealed partial class FileFluxExtractor : IExtractor
     }
 
     /// <summary>
-    /// FileFlux's custom properties of a document (its front matter), the ones that are text or a list of text; null when there are none.
+    /// FileFlux's custom properties of a document (its front matter), the ones that are text or a list of text, and its
+    /// title when those do not name one; null when there are none.
     /// </summary>
-    internal static Dictionary<string, IReadOnlyList<string>>? ToDocumentProperties(IReadOnlyDictionary<string, object>? custom)
+    internal static Dictionary<string, IReadOnlyList<string>>? ToDocumentProperties(
+        IReadOnlyDictionary<string, object>? custom, string? title)
     {
         Dictionary<string, IReadOnlyList<string>>? properties = null;
         foreach (var (key, value) in custom ?? new Dictionary<string, object>())
@@ -136,6 +139,12 @@ public sealed partial class FileFluxExtractor : IExtractor
             };
             if (values is { Count: > 0 })
                 (properties ??= [])[key] = values;
+        }
+
+        if (!string.IsNullOrWhiteSpace(title)
+            && properties?.Keys.Contains(KeywordFieldOptions.TitleKey, StringComparer.OrdinalIgnoreCase) != true)
+        {
+            (properties ??= [])[KeywordFieldOptions.TitleKey] = [title];
         }
 
         return properties;

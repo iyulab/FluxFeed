@@ -6,10 +6,25 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.68.0] - 2027-01-01
+
+### Added
+- **FluxIndex's `HeadingEmbeddingService` works with a vault.** With `services.AddHeadingEmbedding()` after the embedder, each chunk is embedded with its title and
+  headings while the stored text stays the chunk. Turning it on is another embedding identity, so the next sync re-embeds the stored text.
+
+### Changed
+- **Breaking by observation: chunks carry the document's own title.** `title` (and `doc_title`) is set for a file whose properties, HTML `title` or only level-1
+  heading name one, not only for Markdown with a `title` in its front matter. The keyword index scores `title` by default. **Migration**: none needed in code; files
+  extracted before get it with a new extraction.
+- **Breaking by observation: chunks are cut at better places (FileFlux 0.80).** A chunk no longer ends inside a word or right after the number of a list item.
+  **Migration**: extract and index once more; `FileVaultOptions.Reextraction` does it on refresh, and one pass brings this and the titles.
+
+### Fixed
+- **A job on a very large text ends soon after it is cancelled (FileFlux 0.80).** Chunking did not look at the token, so a host that stopped meanwhile waited
+  out its whole shutdown budget. Korean texts of millions of characters are now chunked in seconds.
 
 ### Dependencies
-- Re-pinned sibling package(s) `FluxIndex.Core` 0.122.0 -> 0.123.0, `FluxIndex.Storage.SQLite` 0.122.0 -> 0.123.0.
+- Re-pinned sibling package(s) `FluxIndex.Core` 0.122.0 -> 0.124.0, `FluxIndex.Storage.SQLite` 0.122.0 -> 0.124.0, `FileFlux` 0.79.0 -> 0.80.0.
 
 ## [0.67.0] - 2026-12-31
 

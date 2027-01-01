@@ -2,6 +2,7 @@
 
 using IDocumentProcessorFactory = FileFlux.Core.IDocumentProcessorFactory;
 using FluxIndex.Core.Application.Interfaces;
+using FluxIndex.Core.Application.Services;
 using IEmbeddingService = FluxIndex.Core.Application.Interfaces.IEmbeddingService;
 using FluxIndex.Core.Domain.Entities;
 using FluxIndex.Core.Domain.ValueObjects;
@@ -90,12 +91,12 @@ public sealed class VaultPipelineSourceLocationTests : IDisposable
         catch { /* ignore cleanup errors */ }
     }
 
-    private VaultPipeline CreatePipeline(IExtractor extractor, ILogger<VaultPipeline>? logger = null) => new(
+    private VaultPipeline CreatePipeline(IExtractor extractor, ILogger<VaultPipeline>? logger = null, IEmbeddingService? embedding = null) => new(
         _git, new ContentHasher(), _storage, logger ?? NullLogger<VaultPipeline>.Instance,
         options: MsOptions.Create(new FileVaultOptions { VaultBasePath = _vaultDir }),
         extractor: extractor,
         chunker: new FileFluxChunker(_fileFlux.GetRequiredService<IDocumentProcessorFactory>(), NullLogger<FileFluxChunker>.Instance),
-        vectorStore: _vectorStore, embeddingService: _embedding);
+        vectorStore: _vectorStore, embeddingService: embedding ?? _embedding);
 
     private static IExtractor ExtractorReturning(string content, IReadOnlyList<ContentSpan>? spans)
     {
@@ -172,7 +173,69 @@ public sealed class VaultPipelineSourceLocationTests : IDisposable
 
         metadata = _stored.Should().ContainSingle().Which.Metadata!;
         metadata["doc_kind"].Should().Be("monthly");
-        metadata.Should().NotContainKeys("title", "doc_tags");
+        metadata["title"].Should().Be("Report", "without a title in the front matter it is the document's only level-1 heading");
+        metadata.Should().NotContainKey("doc_tags");
+    }
+
+    [Theory]
+    [InlineData("page.html", "<html><head><title>Spring prices</title></head><body><h2>Fares</h2><p>Nine euros.</p></body></html>", "Spring prices")]
+    [InlineData("note.txt", "Nine euros a day.", null)]
+    public async Task Memorize_ChunksCarryTheTitleOfTheDocument_NeverTheFileName(string name, string text, string? title)
+    {
+        var path = Path.Combine(_testDir, name);
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(path, text, ct);
+        var pipeline = CreatePipeline(new FileFluxExtractor(_fileFlux.GetRequiredService<IDocumentProcessorFactory>(), NullLogger<FileFluxExtractor>.Instance));
+
+        await pipeline.MemorizeAsync(VaultEntry.Create(path, _vaultDir), SmallChunks, ct);
+
+        _stored.Should().NotBeEmpty().And.OnlyContain(c => (string?)c.Metadata!.GetValueOrDefault("title") == title);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Memorize_WithHeadingEmbedding_EmbedsTheTitleToo_AndStoresTheChunkAlone(bool withCheckpoints)
+    {
+        var path = Path.Combine(_testDir, "leaflet.md");
+        var ct = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(path, "---\ntitle: Leaflet 7\n---\n\n## Dosage\n\nOne tablet a day.\n", ct);
+        var embedded = new List<string>();
+        _embedding.When(e => e.GenerateEmbeddingsBatchAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>()))
+            .Do(call => embedded.AddRange(call.Arg<IEnumerable<string>>()));
+        _embedding.GenerateEmbeddingAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                embedded.Add(call.Arg<string>());
+                return [0.1f, 0.2f, 0.3f];
+            });
+        var options = withCheckpoints
+            ? new MemorizeOptions { MaxChunkSize = 60, OverlapSize = 0, Strategy = "Paragraph", SkipCommit = true, CheckpointCallback = (_, _) => Task.CompletedTask }
+            : SmallChunks;
+        var pipeline = CreatePipeline(
+            new FileFluxExtractor(_fileFlux.GetRequiredService<IDocumentProcessorFactory>(), NullLogger<FileFluxExtractor>.Instance),
+            embedding: new HeadingEmbeddingService(_embedding));
+
+        var result = await pipeline.MemorizeAsync(VaultEntry.Create(path, _vaultDir), options, ct);
+
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        _stored.Should().ContainSingle().Which.Content.Should().NotContain("Leaflet 7");
+        embedded.Should().ContainSingle().Which.Should().Be("Leaflet 7\n\n" + _stored[0].Content);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task ChunkingAVeryLargeText_EndsSoonAfterItIsCancelled()
+    {
+        var text = string.Concat(Enumerable.Range(0, 250_000).Select(i => $"{i}번째 줄에는 오늘 점검한 펌프의 압력을 적었다.\n"));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var chunker = new FileFluxChunker(_fileFlux.GetRequiredService<IDocumentProcessorFactory>(), NullLogger<FileFluxChunker>.Instance);
+        var sinceCancel = new System.Diagnostics.Stopwatch();
+        using var _ = cts.Token.Register(sinceCancel.Start);
+        cts.CancelAfter(TimeSpan.FromMilliseconds(300));
+
+        await chunker.Awaiting(c => c.ChunkAsync(text, null, new ChunkingOptions(), cts.Token)).Should().ThrowAsync<OperationCanceledException>();
+
+        sinceCancel.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
