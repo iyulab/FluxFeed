@@ -595,6 +595,14 @@ public sealed class VaultSimilarityOptions
 
     /// <summary>Minimum similarity (the best chunk's score) an entry needs to be returned. Default 0.</summary>
     public float MinScore { get; init; }
+
+    /// <summary>
+    /// Whether entries whose source file is gone (<see cref="SyncStatus.SourceDeleted"/>, set by a sync, a folder scan or
+    /// <see cref="IVault.DetectChangesAsync(CancellationToken)"/>) are compared too. Default <c>false</c>. Their index rows are kept until the
+    /// entry is removed, so a file that comes back is found again after the next sync without being embedded again. Entries
+    /// of a watched folder that cannot be read or is empty (<see cref="SyncResult.HeldFolders"/>) are not marked and stay in.
+    /// </summary>
+    public bool IncludeDeletedSources { get; init; }
 }
 
 /// <summary>
@@ -1205,6 +1213,14 @@ public sealed class VaultSearchOptions
     /// which have one leg and throw when it fails.
     /// </summary>
     public FluxIndex.Core.Domain.Models.LegFailureMode LegFailure { get; init; }
+
+    /// <summary>
+    /// Whether entries whose source file is gone (<see cref="SyncStatus.SourceDeleted"/>, set by a sync, a folder scan or
+    /// <see cref="IVault.DetectChangesAsync(CancellationToken)"/>) are searched too. Default <c>false</c>. Their index rows are kept until the
+    /// entry is removed, so a file that comes back is found again after the next sync without being embedded again. Entries
+    /// of a watched folder that cannot be read or is empty (<see cref="SyncResult.HeldFolders"/>) are not marked and stay in.
+    /// </summary>
+    public bool IncludeDeletedSources { get; init; }
 
     /// <summary>
     /// Creates options for searching all files.

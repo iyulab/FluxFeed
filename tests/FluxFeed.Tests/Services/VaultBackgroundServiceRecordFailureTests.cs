@@ -90,6 +90,20 @@ public class VaultBackgroundServiceRecordFailureTests : IDisposable
         queue.RemoveEnqueuedFor.Should().ContainSingle().Which.Should().Be(stuck.FilepathHash);
     }
 
+    [Fact]
+    public async Task RecoverPartialRemovals_LeavesAnEntryWhoseSourceIsGoneToTheSync()
+    {
+        var gone = VaultEntry.Create(Path.Combine(_testDir, "gone.md"), _vaultDir);
+        gone.MarkSourceDeleted();
+        gone.SaveMetadata();
+        using var queue = new OneJobQueueService(job: null);
+        using var service = CreateService(queue, Substitute.For<IVaultPipeline>());
+
+        await service.RecoverPartialRemovalsAsync(CancellationToken.None);
+
+        queue.RemoveEnqueuedFor.Should().BeEmpty("only a sync with AutoCleanupOrphans, or the caller, removes it");
+    }
+
     private VaultBackgroundService CreateService(IVaultQueueService queue, IVaultPipeline pipeline)
     {
         var provider = Substitute.For<IServiceProvider>();

@@ -112,7 +112,7 @@ using (var scope = host.Services.CreateScope())
     Console.WriteLine($"{entry.Stage} · {entry.ChunkCount} chunks");
 
     // Watch a folder: from now on its changes reach the index by themselves.
-    // SyncAsync catches up on what changed while nothing was watching.
+    // SyncAsync catches up on what changed while nothing was watching; the text of files that are gone is no longer found.
     await vault.AddWatchedFolderAsync("./docs", autoMemorize: true);
     await vault.SyncAsync();
 
@@ -395,6 +395,10 @@ var folder = await vault.AddWatchedFolderAsync(
   counts them in `SyncResult.OrphansDetected`, and `CleanupOrphanedEntriesAsync` removes them on request. A watched folder
   that cannot be read or holds no file at all — a share that is not connected, a volume that is not mounted — keeps its
   entries either way: it is named in `SyncResult.HeldFolders` with their number, and they are not counted as orphans.
+- The text of a file that disappeared is not searched: the sync marks its entry `SyncStatus.SourceDeleted`, and `SearchAsync`
+  and `FindSimilarEntriesAsync` leave it out while its index rows stay, so a file that comes back is found again after the
+  next sync without being embedded again. Until a sync, a scan or `DetectChangesAsync` has noticed, it is still searched. Set
+  `IncludeDeletedSources` on the search options to include it. Entries in `HeldFolders` stay searchable.
 - A rename out of a watched folder arrives as a delete, and into one as a create.
 - Without `autoMemorize` (the default) a folder is registered for `SyncAsync` / `ScanFolderAsync` and the watcher only
   raises its events (`IFileWatcherService.FileCreated` / `FileModified` / `FileDeleted` / `FolderDeleted` / `FileRenamed`, each with the

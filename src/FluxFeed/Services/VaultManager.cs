@@ -518,10 +518,17 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         orphanedEntries.RemoveAll(e => IsHeld(e.SourcePath) || File.Exists(e.SourcePath));
         foreach (var entry in orphanedEntries)
         {
-            if (!_options.AutoCleanupOrphans) continue;
-
             try
             {
+                // No folder scan visits these, so nothing else records that their source is gone.
+                if (entry.SyncStatus != SyncStatus.SourceDeleted && !IsRemovalResidue(entry))
+                {
+                    entry.MarkSourceDeleted();
+                    entry.SaveMetadata();
+                }
+
+                if (!_options.AutoCleanupOrphans) continue;
+
                 await _queue.EnqueueRemoveAsync(entry.FilepathHash, entry.SourcePath, ct: ct);
                 removeCount++;
                 orphansQueued++;
@@ -538,6 +545,20 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
                     ErrorMessage = ex.Message,
                     Exception = ex
                 });
+            }
+        }
+
+        // The way back: an entry marked deleted whose file is there again, where no folder scan looks (the scans already
+        // did it for theirs).
+        foreach (var entry in (await ListByStatusAsync(SyncStatus.SourceDeleted, ct)).Where(e => File.Exists(e.SourcePath)))
+        {
+            try
+            {
+                await DetectChangesAsync(entry.SourcePath, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                errors.Add(new SyncError { FilePath = entry.SourcePath, ErrorMessage = ex.Message, Exception = ex });
             }
         }
 
@@ -569,7 +590,17 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         };
     }
 
-    public async Task<ChangeDetectionResult> DetectChangesAsync(string filePath, CancellationToken ct = default)
+    public Task<ChangeDetectionResult> DetectChangesAsync(string filePath, CancellationToken ct = default)
+        => DetectChangesAsync(filePath, [], ct);
+
+    /// <param name="filePath">The source file.</param>
+    /// <param name="unseenFolders">
+    /// The watched folders found unseen so far; a sweep passes one set through so a share that is down is asked once, not
+    /// once per file.
+    /// </param>
+    /// <param name="ct">Cancels the detection.</param>
+    private async Task<ChangeDetectionResult> DetectChangesAsync(
+        string filePath, HashSet<WatchedFolder> unseenFolders, CancellationToken ct)
     {
         var fullPath = Path.GetFullPath(filePath);
         var sourceExists = File.Exists(fullPath);
@@ -621,7 +652,10 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         {
             if (!sourceExists)
             {
-                entry.UpdateSyncStatus(SyncStatus.SourceDeleted);
+                // A removal in progress keeps its state, and a file under a watched folder that cannot be seen is not known
+                // to be deleted (SyncResult.HeldFolders): its entry keeps the status it had.
+                if (!IsRemovalResidue(entry) && !IsUnderUnseenFolder(fullPath, unseenFolders))
+                    entry.UpdateSyncStatus(SyncStatus.SourceDeleted);
             }
             else if (sourceChanged)
             {
@@ -687,6 +721,21 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             LastError = entry?.LastError,
             FirstError = entry?.FirstError
         };
+    }
+
+    // Only "unseen" is remembered: a folder seen a moment ago may have dropped since, and asking it again is cheap.
+    private bool IsUnderUnseenFolder(string sourcePath, HashSet<WatchedFolder> unseenFolders)
+    {
+        foreach (var folder in _watchedFolders.Folders.Where(f => IsWithinScannedFolder(sourcePath, f.Path, f.IsRecursive)))
+        {
+            if (unseenFolders.Contains(folder))
+                return true;
+            if (HoldReasonOf(folder) is null)
+                continue;
+            unseenFolders.Add(folder);
+            return true;
+        }
+        return false;
     }
 
     /// <param name="entryExists">Whether the vault already has an entry for the file.</param>
@@ -1196,6 +1245,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         var sourceChanged = new List<VaultEntry>();
         var vaultChanged = new List<VaultEntry>();
         var sourceDeleted = new List<VaultEntry>();
+        var unseenFolders = new HashSet<WatchedFolder>();
         var checkedCount = 0;
 
         foreach (var entry in entries)
@@ -1207,7 +1257,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             ChangeDetectionResult changes;
             try
             {
-                changes = await DetectChangesAsync(entry.SourcePath, ct);
+                changes = await DetectChangesAsync(entry.SourcePath, unseenFolders, ct);
             }
             catch (VaultRecordUnreadableException ex)
             {
@@ -1529,6 +1579,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
         // so a tracked entry whose source was deleted is never visited by the forward loop and
         // DetermineAction's Remove branch can never fire from it. Surface those entries here by
         // walking tracked entries instead of disk files, scoped to this folder.
+        var unseenFolders = new HashSet<WatchedFolder>();
         var trackedEntries = await ListAsync(ct: ct);
         foreach (var entry in trackedEntries)
         {
@@ -1539,7 +1590,7 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
 
             try
             {
-                var change = await DetectChangesAsync(entry.SourcePath, ct);
+                var change = await DetectChangesAsync(entry.SourcePath, unseenFolders, ct);
                 if (change.RecommendedAction == ChangeAction.Remove)
                 {
                     detectedChanges.Add(change);
@@ -1829,8 +1880,9 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
 
         // Every entry whose rows are in the index - not only Stage == Memorized. An entry whose
         // re-index failed (or is still running) keeps its previous generation, and must keep
-        // answering; scoping by stage hid exactly those documents.
-        var allEntries = (await ListAsync(null, ct)).Where(e => e.IsSearchable).ToList();
+        // answering; scoping by stage hid exactly those documents. An entry whose source is gone keeps its rows too (the
+        // file may come back), but is left out here, before the legs run, so it takes no place among the results.
+        var allEntries = (await ListAsync(null, ct)).Where(e => e.IsSearchable && IsOffered(e, options.IncludeDeletedSources)).ToList();
         var entriesDict = allEntries.ToDictionary(e => e.FilepathHash, e => e);
 
         var (targetEntries, searchedPaths) = ResolvePathScope(allEntries, options.PathScope);
@@ -1910,9 +1962,10 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
 
         var allEntries = (await ListAsync(null, ct)).Where(e => e.IsSearchable).ToList();
         var byHash = allEntries.ToDictionary(e => e.FilepathHash, e => e, StringComparer.OrdinalIgnoreCase);
-        var candidates = options.PathScope.Count == 0
+        var offered = allEntries.Where(e => IsOffered(e, options.IncludeDeletedSources)).ToList();
+        var candidates = options.PathScope.Count == 0 && offered.Count == allEntries.Count
             ? null
-            : ResolvePathScope(allEntries, options.PathScope).Entries.Select(e => e.FilepathHash).ToList();
+            : ResolvePathScope(offered, options.PathScope).Entries.Select(e => e.FilepathHash).ToList();
 
         var results = await _pipeline.FindSimilarDocumentsAsync(source.FilepathHash, candidates, options.TopK, options.MinScore, ct);
 
@@ -1921,6 +1974,9 @@ public sealed partial class VaultManager : IVault, IVaultEntryChangeListener
             .Select(r => new VaultSimilarEntry(byHash[r.DocumentId], r.Score, r.ChunkIndex))
             .ToList();
     }
+
+    private static bool IsOffered(VaultEntry entry, bool includeDeletedSources)
+        => !IsRemovalResidue(entry) && (includeDeletedSources || entry.SyncStatus != SyncStatus.SourceDeleted);
 
     /// <summary>
     /// The entries a path scope selects, and the paths it was read as: each scope is a folder (every entry under it), a

@@ -139,6 +139,39 @@ public sealed class SyncUnseenFolderTests : IDisposable
         Removed().Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_a_sweep_cannot_see_is_not_marked_deleted(bool gone)
+    {
+        var share = await WatchedWithEntriesAsync("share", "a.md");
+        var docs = await WatchedWithEntriesAsync("docs", "b.md", "c.md");
+        Delete(share, "a.md");
+        if (gone)
+            Directory.Delete(share);
+        Delete(docs, "b.md");
+
+        await _vault.SyncAsync(Ct);
+        await _vault.DetectChangesAsync(Ct);
+
+        (await _vault.ListByStatusAsync(SyncStatus.SourceDeleted, Ct)).Select(e => e.SourcePath)
+            .Should().Equal(Path.Combine(docs, "b.md"));
+    }
+
+    [Fact]
+    public async Task A_removal_in_progress_keeps_its_state()
+    {
+        var docs = await WatchedWithEntriesAsync("docs", "a.md", "b.md");
+        var entry = (await _vault.GetAsync(Path.Combine(docs, "a.md"), Ct))!;
+        entry.MarkRemovalPartial("Vector");
+        entry.SaveMetadata();
+        Delete(docs, "a.md");
+
+        await _vault.SyncAsync(Ct);
+
+        (await _vault.GetAsync(entry.SourcePath, Ct))!.SyncStatus.Should().Be(SyncStatus.RemovalPartial);
+    }
+
     [Fact]
     public async Task Asked_for_explicitly_the_kept_entries_are_removed()
     {

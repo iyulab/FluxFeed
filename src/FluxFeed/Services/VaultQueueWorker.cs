@@ -479,20 +479,8 @@ public sealed partial class VaultQueueWorker : IDisposable, IAsyncDisposable
 
                 recovered++;
             }
-            // Also recover entries marked as SourceDeleted that weren't queued
-            else if (entry.SyncStatus == SyncStatus.SourceDeleted)
-            {
-                LogRequeueingSourceDeleted(_logger, entry.SourcePath);
-
-                await _queueService.EnqueueRemoveAsync(
-                    entry.FilepathHash,
-                    entry.SourcePath,
-                    VaultJobPriority.Normal,
-                    _options.EffectiveQueueGroupKey,
-                    ct);
-
-                recovered++;
-            }
+            // SourceDeleted is not a removal: whether such an entry goes is the sync's decision (AutoCleanupOrphans, and
+            // a folder that cannot be seen holds its entries), and the next sync finds it again.
         }
 
         if (recovered > 0)
@@ -606,10 +594,7 @@ public sealed partial class VaultQueueWorker : IDisposable, IAsyncDisposable
     [LoggerMessage(Level = LogLevel.Information, Message = "Recovering partial removal for {SourcePath} (status: {Status}, phase: {Phase})")]
     private static partial void LogRecoveringPartialRemovalStartup(ILogger logger, string sourcePath, SyncStatus status, string phase);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Re-queueing source-deleted entry for {SourcePath}")]
-    private static partial void LogRequeueingSourceDeleted(ILogger logger, string sourcePath);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "Recovered {Count} entries in removal/deleted states")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Recovered {Count} entries in removal states")]
     private static partial void LogRecoveredRemovalEntries(ILogger logger, int count);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Vault queue worker stopping...")]

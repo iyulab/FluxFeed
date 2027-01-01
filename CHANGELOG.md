@@ -12,6 +12,19 @@ Releases before 0.28.0 predate this file — see the git history.
 - **`FileVaultOptions.IncludeHiddenContent` indexes what an Office document hides** (text, sheets, rows, columns, slides). Off by default, as before: hidden
   content is left out and its amount is in the extraction hints. Refresh with re-extraction to apply a change to stored entries.
 
+### Changed
+- **Breaking (observed result): the text of a file that is gone is no longer searched.** With the default options a sync kept such an entry and `SearchAsync`
+  went on returning its text like any other. `SearchAsync` and `FindSimilarEntriesAsync` now leave out entries marked `SyncStatus.SourceDeleted`, and entries
+  being removed, before the legs run. The index rows stay, so a file that comes back is found after the next sync without being embedded again.
+  Migration: set `IncludeDeletedSources` on the search options to get them as before.
+
+### Fixed
+- **A restart no longer removes entries whose source file was missing.** On start the queue worker queued the removal of every entry marked
+  `SyncStatus.SourceDeleted`, with `AutoCleanupOrphans` off too and for a share that was only disconnected. Now only a sync with `AutoCleanupOrphans`, or
+  `CleanupOrphanedEntriesAsync`, removes them.
+- **Entries of a watched folder that cannot be read or is empty are no longer marked `SourceDeleted`**, and a sync marks entries outside every watched folder
+  whose file is gone, and clears the mark when the file is back.
+
 ### Dependencies
 - Re-pinned sibling package(s) `FileFlux` 0.80.0 -> 0.81.0.
 
