@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.68.1] - 2027-01-01
 
 ### Fixed
 - **A host that stops ends the jobs in flight at once.** `VaultBackgroundService.StopAsync` waited for running jobs before it cancelled them, and the loop went
