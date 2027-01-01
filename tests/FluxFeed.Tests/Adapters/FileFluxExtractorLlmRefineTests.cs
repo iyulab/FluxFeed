@@ -85,6 +85,18 @@ public class FileFluxExtractorLlmRefineTests
         await processor.Received(1).ExtractAsync(Arg.Is<ExtractOptions>(o => o.SlideRendering == slideRendering), Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhetherHiddenContentIsIndexed_ReachesFileFluxExtraction(bool include)
+    {
+        var (extractor, processor) = Create("alpha\n\nbravo", TwoPages, llm: null);
+
+        await extractor.ExtractAsync("book.xlsx", new ExtractionSettings { IncludeHiddenContent = include }, TestContext.Current.CancellationToken);
+
+        await processor.Received(1).ExtractAsync(Arg.Is<ExtractOptions>(o => o.IncludeHiddenContent == include), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task TheVaultsPageRendering_AndWhoDescribesImages_ReachFileFluxExtraction()
     {

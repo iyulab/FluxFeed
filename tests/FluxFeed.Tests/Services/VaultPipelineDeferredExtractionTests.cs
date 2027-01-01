@@ -102,6 +102,7 @@ public sealed class VaultPipelineDeferredExtractionTests : IDisposable
         extractor.Settings[0].PageReading.Should().BeSameAs(PageReading);
         extractor.Settings[0].SlideRendering.Should().BeSameAs(SlideRendering);
         extractor.Settings[0].PageRendering.Should().BeSameAs(PageRendering);
+        extractor.Settings[0].IncludeHiddenContent.Should().BeTrue();
         extractor.Settings[0].SkipLlmRefine.Should().BeFalse();
         entry.PendingEnrichment.Should().Be(EnrichmentStages.None);
     }
@@ -165,7 +166,7 @@ public sealed class VaultPipelineDeferredExtractionTests : IDisposable
         NullLogger<VaultPipeline>.Instance,
         options: MsOptions.Create(new FileVaultOptions
         {
-            VaultBasePath = _vaultDir, DeferEnrichment = defer, PageReading = PageReading, LlmRefine = LlmRefine, SlideRendering = SlideRendering, PageRendering = PageRendering,
+            VaultBasePath = _vaultDir, DeferEnrichment = defer, PageReading = PageReading, LlmRefine = LlmRefine, SlideRendering = SlideRendering, PageRendering = PageRendering, IncludeHiddenContent = true,
         }),
         extractor: extractor,
         vectorStore: _vectorStore,

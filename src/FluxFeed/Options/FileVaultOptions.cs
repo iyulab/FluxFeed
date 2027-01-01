@@ -212,6 +212,14 @@ public sealed class FileVaultOptions
     public SlideRenderingOptions? SlideRendering { get; set; }
 
     /// <summary>
+    /// Whether what a Word, Excel or PowerPoint document hides — hidden text, sheets, rows, columns and slides — is indexed
+    /// like the rest (FileFlux <c>ExtractOptions.IncludeHiddenContent</c>). False (the default): it is left out, and the
+    /// entry's extraction hints (<c>hidden_sections</c>, <c>hidden_rows</c>, …) and a warning say how much that was. Changing it
+    /// does not re-extract stored entries by itself — refresh with re-extraction to apply it to them.
+    /// </summary>
+    public bool IncludeHiddenContent { get; set; }
+
+    /// <summary>
     /// Index a file on its native chunks first and leave the slow LLM stages — page reads (<see cref="PageReading"/>), LLM
     /// refinement (<see cref="LlmRefine"/>, when set), image descriptions, contextual enrichment — for a later
     /// <c>IVault.UpgradeAsync</c>. With it on, extraction runs without page reads and refinement, and memorize and refresh

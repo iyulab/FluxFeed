@@ -6,6 +6,12 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
+## [Unreleased]
+
+### Added
+- **`FileVaultOptions.IncludeHiddenContent` indexes what an Office document hides** (text, sheets, rows, columns, slides). Off by default, as before: hidden
+  content is left out and its amount is in the extraction hints. Refresh with re-extraction to apply a change to stored entries.
+
 ## [0.68.1] - 2027-01-01
 
 ### Fixed

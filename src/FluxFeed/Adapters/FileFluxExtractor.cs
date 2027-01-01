@@ -53,6 +53,7 @@ public sealed partial class FileFluxExtractor : IExtractor
                 PageRendering = settings?.PageRendering,
                 SlideRendering = settings?.SlideRendering,
                 DescribeImages = settings?.DescribeImages ?? true,
+                IncludeHiddenContent = settings?.IncludeHiddenContent ?? false,
             }, ct);
             await processor.RefineAsync(cancellationToken: ct);
             if (settings?.SkipLlmRefine != true)

@@ -625,6 +625,7 @@ public sealed partial class VaultPipeline : IVaultPipeline
             PageReading = (deferred & EnrichmentStages.PageReads) != 0 ? null : _options.PageReading,
             PageRendering = _options.PageRendering,
             SlideRendering = _options.SlideRendering,
+            IncludeHiddenContent = _options.IncludeHiddenContent,
             // The vault's own enricher describes the images, each as its own chunk: described by the extractor too, the
             // same picture would be paid for twice and answer twice.
             DescribeImages = _imageEnricher is null,
@@ -3200,6 +3201,9 @@ public sealed record ExtractionSettings
 
     /// <summary><see cref="Options.FileVaultOptions.SlideRendering"/>.</summary>
     public FileFlux.Core.SlideRenderingOptions? SlideRendering { get; init; }
+
+    /// <summary><see cref="Options.FileVaultOptions.IncludeHiddenContent"/>.</summary>
+    public bool IncludeHiddenContent { get; init; }
 
     /// <summary><see cref="Options.FileVaultOptions.PageRendering"/>.</summary>
     public FileFlux.Core.PageRenderingOptions? PageRendering { get; init; }

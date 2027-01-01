@@ -295,6 +295,7 @@ public sealed partial class VaultFactory : IVaultFactory
             PageReading = source.PageReading,
             PageRendering = source.PageRendering,
             SlideRendering = source.SlideRendering,
+            IncludeHiddenContent = source.IncludeHiddenContent,
             DeferEnrichment = source.DeferEnrichment,
             Reextraction = source.Reextraction,
             MaxConcurrentProcessing = source.MaxConcurrentProcessing,
