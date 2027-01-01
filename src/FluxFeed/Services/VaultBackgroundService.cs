@@ -45,9 +45,10 @@ public sealed class VaultBackgroundService : BackgroundService
     /// <inheritdoc />
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        // Wait for active jobs to complete (bounded), then stop the loop.
-        await _worker.WaitForActiveJobsAsync(cancellationToken);
+        // Cancel first: that is what ends a long job and keeps the loop from starting another one. Waiting before it let
+        // jobs run on until the host's shutdown budget was gone. A cancelled job is resumed on the next start.
         await base.StopAsync(cancellationToken);
+        await _worker.WaitForActiveJobsAsync(cancellationToken);
     }
 
     /// <inheritdoc />

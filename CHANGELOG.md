@@ -8,6 +8,13 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ## [Unreleased]
 
+### Fixed
+- **A host that stops ends the jobs in flight at once.** `VaultBackgroundService.StopAsync` waited for running jobs before it cancelled them, and the loop went
+  on starting new ones meanwhile, so a stop during a large file took the whole shutdown budget. 0.68.0 was meant to end that wait and did not. Jobs are
+  now cancelled first; one that was running stays in the queue and resumes from its last stored chunk on the next start, where a short one used to be finished
+  before the stop. Tenant vaults (`VaultFactory`) already stopped this way.
+- **A removal cancelled by a stop is no longer recorded as a failed one**, and a cancelled extraction or chunking is no longer logged as an error.
+
 ### Dependencies
 - Re-pinned sibling package(s) `FluxGuard.Remote` 0.33.0 -> 0.34.0.
 

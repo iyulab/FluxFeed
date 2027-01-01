@@ -81,7 +81,7 @@ public sealed partial class FileFluxChunker : IChunker
 
             return chunks;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             LogChunkingFailed(_logger, ex);
             throw;

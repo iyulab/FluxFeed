@@ -217,7 +217,7 @@ public sealed partial class VaultQueueWorker : IDisposable, IAsyncDisposable
                 break;
             }
 
-            await Task.Delay(500, cancellationToken);
+            await Task.Delay(50, cancellationToken);
         }
     }
 
@@ -381,8 +381,9 @@ public sealed partial class VaultQueueWorker : IDisposable, IAsyncDisposable
                 entry.SaveMetadata();
                 LogVectorRemovalCompleted(_logger, entry.SourcePath);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
+                // A cancelled removal keeps its pending state, which the next start recovers.
                 LogVectorRemovalFailed(_logger, ex, entry.SourcePath);
                 entry.MarkSyncError($"Vector removal failed: {ex.Message}");
                 entry.SaveMetadata();

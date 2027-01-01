@@ -114,7 +114,7 @@ public sealed partial class FileFluxExtractor : IExtractor
                 DocumentProperties = ToDocumentProperties(result.Refined?.Metadata.CustomProperties, result.Refined?.Metadata.Title)
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             LogExtractionFailed(_logger, ex, sourcePath);
             throw;

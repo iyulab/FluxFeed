@@ -1012,6 +1012,8 @@ real lease from `RegisterWorker()` (the interface default is a no-op lease, whic
 It never resets a job this process dequeued and has not yet reported, so a host that runs its own dequeue loop may also call it periodically
 without the running job being handed out a second time. The queue knows its own process only: **one `queue.db` is consumed by one process**.
 
+When the host stops, running jobs are cancelled rather than finished; they stay `Processing` and the next start resumes them from the last stored chunk.
+
 ### Same-file work is serialized for you
 
 A vault's git repository lives per **entry** (`VaultEntry.VaultPath` = `<EntryPath>/vault`), not per FileVault. Two jobs for two files
