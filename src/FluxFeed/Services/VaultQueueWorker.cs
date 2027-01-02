@@ -155,6 +155,14 @@ public sealed partial class VaultQueueWorker : IDisposable, IAsyncDisposable
                 // Process job with concurrency limit
                 await _concurrencyLimiter.WaitAsync(stoppingToken);
 
+                // The cancelled job may free its slot before this wait hears of the cancellation. The job taken from the
+                // queue stays Processing there and is resumed on the next start, like the ones that were running.
+                if (stoppingToken.IsCancellationRequested)
+                {
+                    _concurrencyLimiter.Release();
+                    break;
+                }
+
                 _ = ProcessJobAsync(job, stoppingToken)
                     .ContinueWith(
                         _ =>

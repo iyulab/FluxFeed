@@ -56,6 +56,41 @@ public sealed class VaultBackgroundServiceStopTests : IDisposable
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task Stop_DoesNotStartTheJobThatWaitsForTheSlot_WhenTheRunningOneEndsFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var nextIsWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int dequeued = 0, started = 0;
+        _queue.DequeueAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            if (Interlocked.Increment(ref dequeued) == 2) nextIsWaiting.TrySetResult();
+            return Task.FromResult<VaultJob?>(Job(VaultJobType.Memorize));
+        });
+        _pipeline.MemorizeAsync(Arg.Any<VaultEntry>(), Arg.Any<MemorizeOptions?>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            var token = call.Arg<CancellationToken>();
+            if (Interlocked.Increment(ref started) > 1) return new MemorizeResult();
+            await nextIsWaiting.Task;
+            await Task.Delay(200, CancellationToken.None);
+            // The newest registration is called first: this job ends and frees its slot while the waiting one has not
+            // been told of the cancellation yet.
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = token.Register(() => { ended.TrySetResult(); Thread.Sleep(500); });
+            ready.TrySetResult();
+            await ended.Task;
+            throw new OperationCanceledException(token);
+        });
+        using var service = CreateService();
+        await service.StartAsync(ct);
+        await ready.Task.WaitAsync(ct);
+
+        await service.StopAsync(ct);
+
+        started.Should().Be(1);
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task Stop_DuringARemoval_LeavesItPending()
     {
         var ct = TestContext.Current.CancellationToken;

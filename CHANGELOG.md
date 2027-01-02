@@ -8,6 +8,14 @@ Releases before 0.28.0 predate this file — see the git history.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking (observed output): comments on Excel cells are indexed again (FileFlux 0.82).** A cell's comment follows its value in the text:
+  `pump [Comment: replaced in 2021]`. Files extracted with FluxFeed 0.65.1 or later lack them. Migration: refresh workbooks that have comments with re-extraction.
+
+### Fixed
+- **A stopping host no longer starts the job that waits behind the running one.** When the running job ended first on the cancellation, the next job could
+  start with a token that was already cancelled. It is left in the queue and resumes on the next start.
+
 ### Dependencies
 - Re-pinned sibling package(s) `FileFlux` 0.81.0 -> 0.82.0.
 
