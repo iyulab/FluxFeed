@@ -6,7 +6,7 @@ version may contain breaking changes; they are listed under **Breaking**.
 
 Releases before 0.28.0 predate this file — see the git history.
 
-## [Unreleased]
+## [0.70.0] - 2027-01-02
 
 ### Changed
 - **Breaking (observed output): comments on Excel cells are indexed again (FileFlux 0.82).** A cell's comment follows its value in the text:
